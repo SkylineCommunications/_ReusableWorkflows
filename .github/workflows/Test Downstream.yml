@@ -166,41 +166,21 @@ jobs:
 
       - name: Build and publish self-consistent manual test tag
         id: build-tag
+        shell: bash
         env:
           HEAD_SHA: ${{ steps.verified.outputs.head_sha }}
           PR_NUMBER: ${{ github.event.issue.number }}
         run: |
           set -euo pipefail
           test_ref="test-pr-$PR_NUMBER"
-          export TEST_REF="$test_ref"
 
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git config user.name "github-actions[bot]"
           git checkout -B "prepare-test-pr-$PR_NUMBER" "$HEAD_SHA"
 
-          python3 -I - <<'PY'
-          import os
-          import pathlib
-          import re
-
-          pattern = re.compile(
-              r'(SkylineCommunications/_ReusableWorkflows/\.github/actions/[A-Za-z0-9._-]+)@[A-Za-z0-9._/-]+'
-          )
-          replacement = rf'\1@{os.environ["TEST_REF"]}'
-          targets = list(pathlib.Path('.github/workflows').glob('*.yml')) \
-                  + list(pathlib.Path('.github/actions').glob('*/action.yml'))
-          for path in targets:
-              contents = path.read_text(encoding='utf-8')
-              rewritten = pattern.sub(replacement, contents)
-              if rewritten != contents:
-                  path.write_text(rewritten, encoding='utf-8')
-                  print(f'rewrote {path}')
-          PY
-
-          if ! git diff --quiet; then
-            git add .github/workflows .github/actions
-            git commit -m "prepare-test: pin composite actions to @$test_ref"
-          fi
+          # Load the helper from the trusted orchestrator, not the PR checkout.
+          git show "$GITHUB_SHA:.github/scripts/downstream_test_ref.py" \
+            | python3 -I - build "$test_ref"
 
           git tag -f "$test_ref"
           git push -f origin "refs/tags/$test_ref"
@@ -221,7 +201,7 @@ jobs:
           cat <<COMMENT_BODY > /tmp/manual-test-ref.md
           ✅ **Manual test ref ready:** \`$TEST_REF\`
 
-          Built from PR #$PR_NUMBER branch \`$HEAD_REF\` at \`$HEAD_SHA\`. Internal composite-action references point to \`@$TEST_REF\` in the published commit \`$TAG_SHA\`.
+          Built from PR #$PR_NUMBER branch \`$HEAD_REF\` at \`$HEAD_SHA\`. The published commit \`$TAG_SHA\` points internal composite-action refs to the test version, including SHA pins in compiled agentic workflows.
 
           Use \`SkylineCommunications/_ReusableWorkflows/.github/workflows/<workflow>.yml@$TEST_REF\` from a manual test caller. Re-run \`/prepare-test\` after the PR changes to update the tag.
           COMMENT_BODY
@@ -308,34 +288,13 @@ jobs:
           echo "head_sha=${API_HEAD_SHA,,}" >> "$GITHUB_OUTPUT"
 
       - name: Map changed files to affected workflows
+        shell: bash
         env:
           BASE_SHA: ${{ steps.pr-details.outputs.base_sha }}
           HEAD_SHA: ${{ steps.verified.outputs.head_sha }}
         run: |
           set -euo pipefail
-          if [[ ! "$BASE_SHA" =~ ^[0-9a-fA-F]{40}$ ]]; then
-            echo "::error::API base SHA is not a full 40-character SHA"
-            exit 1
-          fi
-          git cat-file -e "$BASE_SHA^{commit}"
-          changed_paths=$(git diff --name-only "$BASE_SHA...$HEAD_SHA")
-
-          changed_workflows=$(grep '^\.github/workflows/' <<<"$changed_paths" | xargs -r -I{} basename "{}" || true)
-          changed_actions=$(grep -oP '^\.github/actions/\K[A-Za-z0-9._-]+(?=/)' <<<"$changed_paths" | sort -u || true)
-          consumer_workflows=""
-          if [[ -n "$changed_actions" ]]; then
-            while IFS= read -r action; do
-              [[ -z "$action" ]] && continue
-              consumers=$(git grep -lE "actions/${action}([@\"'[:space:]]|\$)" "$HEAD_SHA" -- '.github/workflows/*.yml' \
-                | cut -d: -f2- \
-                | xargs -r -I{} basename "{}" || true)
-              consumer_workflows+="$consumers"$'\n'
-            done <<<"$changed_actions"
-          fi
-
-          printf '%s\n%s\n' "$changed_workflows" "$consumer_workflows" \
-            | sed '/^$/d' \
-            | sort -u \
+          python3 -I .github/scripts/downstream_test_ref.py affected "$BASE_SHA" "$HEAD_SHA" \
             > /tmp/changed-workflows.txt
 
       - name: Prepare downstream tasks
@@ -582,39 +541,22 @@ jobs:
       - name: Map changed files to affected workflows
         if: github.event_name == 'issue_comment'
         id: changed-files
+        shell: bash
         env:
           BASE_SHA: ${{ steps.pr-details.outputs.base_sha }}
           HEAD_SHA: ${{ steps.verified.outputs.head_sha }}
         run: |
           set -euo pipefail
-          if [[ ! "$BASE_SHA" =~ ^[0-9a-fA-F]{40}$ ]]; then
-            echo "::error::API base SHA is not a full 40-character SHA"
-            exit 1
-          fi
-          git cat-file -e "$BASE_SHA^{commit}"
-          changed_paths=$(git diff --name-only "$BASE_SHA...$HEAD_SHA")
-
-          changed_workflows=$(grep '^\.github/workflows/' <<<"$changed_paths" | xargs -r -I{} basename "{}" || true)
-
-          # A changed composite action affects every workflow referencing it, in
-          # either the cross-repo (actions/<name>@ref) or relative (./.github/actions/<name>) form.
-          changed_actions=$(grep -oP '^\.github/actions/\K[A-Za-z0-9._-]+(?=/)' <<<"$changed_paths" | sort -u || true)
-          consumer_workflows=""
-          if [[ -n "$changed_actions" ]]; then
-            while IFS= read -r action; do
-              [[ -z "$action" ]] && continue
-              consumers=$(git grep -lE "actions/${action}([@\"'[:space:]]|\$)" "$HEAD_SHA" -- '.github/workflows/*.yml' | cut -d: -f2- | xargs -r -I{} basename "{}" || true)
-              consumer_workflows+="$consumers"$'\n'
-            done <<<"$changed_actions"
-          fi
-
-          affected=$(printf '%s\n%s\n' "$changed_workflows" "$consumer_workflows" | sed '/^$/d' | sort -u)
+          affected=$(python3 -I .github/scripts/downstream_test_ref.py affected "$BASE_SHA" "$HEAD_SHA")
 
           echo "Affected workflow files:"
           echo "$affected"
-          echo "changed_workflows<<EOF" >> "$GITHUB_OUTPUT"
-          echo "$affected" >> "$GITHUB_OUTPUT"
-          echo "EOF" >> "$GITHUB_OUTPUT"
+          {
+            if grep -qE '\.lock\.yml$' <<<"$affected"; then
+              echo 'agentic_changed=true'
+            fi
+            printf 'changed_workflows<<EOF\n%s\nEOF\n' "$affected"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Determine target repos
         id: targets
@@ -657,12 +599,38 @@ jobs:
           echo "$target_repos" >> "$GITHUB_OUTPUT"
           echo "EOF" >> "$GITHUB_OUTPUT"
 
+      - name: Build self-consistent test commit and force-push tag
+        if: >-
+          steps.targets.outputs.has_targets == 'true'
+          || (steps.verified.outputs.command == '/test'
+              && steps.changed-files.outputs.agentic_changed == 'true')
+        id: build-tag
+        shell: bash
+        env:
+          HEAD_SHA: ${{ steps.verified.outputs.head_sha || steps.manual.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git config user.name "github-actions[bot]"
+          git checkout -B test-downstream-tmp "$HEAD_SHA"
+
+          # Load the helper from the trusted orchestrator, not the PR checkout.
+          git show "$GITHUB_SHA:.github/scripts/downstream_test_ref.py" \
+            | python3 -I - build test-downstream
+
+          git tag -f test-downstream
+          git push -f origin refs/tags/test-downstream
+
+          echo "tag_sha=$(git rev-parse 'test-downstream^{commit}')" >> "$GITHUB_OUTPUT"
+
       - name: Comment no targets
         if: github.event_name == 'issue_comment' && steps.targets.outputs.has_targets == 'false'
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HEAD_SHA: ${{ steps.verified.outputs.head_sha }}
           COMMAND: ${{ steps.verified.outputs.command }}
+          TAG_SHA: ${{ steps.build-tag.outputs.tag_sha }}
         run: |
           set -euo pipefail
           MARKER='<!-- sticky:test-downstream -->'
@@ -670,6 +638,9 @@ jobs:
           if [[ "$COMMAND" == "/retest" ]]; then
             message="✅ **Nothing to retry** — every repo in the previous battery already succeeded."
             description='All downstream tests passed (previous battery)'
+          elif [[ -n "$TAG_SHA" ]]; then
+            message="ℹ️ **Agentic test ref prepared** — \`test-downstream\` points to \`$TAG_SHA\`. No mapped receivers were dispatched. Use \`/prepare-test\` for a per-PR ref to preview manually."
+            description='Not applicable — agentic test ref prepared; no mapped receivers'
           else
             message="ℹ️ **No downstream tests triggered** — the changed files in this PR don't affect any mapped reusable workflows or composite actions."
             description='Not applicable — no mapped downstream consumers affected'
@@ -707,50 +678,6 @@ jobs:
         run: |
           echo "::error title=No downstream targets::The manual battery has no mapped repositories."
           exit 1
-
-      - name: Build self-consistent test commit and force-push tag
-        if: steps.targets.outputs.has_targets == 'true'
-        id: build-tag
-        env:
-          HEAD_SHA: ${{ steps.verified.outputs.head_sha || steps.manual.outputs.head_sha }}
-        run: |
-          set -euo pipefail
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git config user.name  "github-actions[bot]"
-
-          # Start from the PR head so the downstream sees the PR's
-          # version of every reusable workflow and composite action.
-          git checkout -B test-downstream-tmp "$HEAD_SHA"
-
-          # Rewrite every cross-repo composite-action ref so that it
-          # resolves to the same tagged commit we are about to push.
-          # Without this, the master workflow files from the PR would
-          # still load composite actions from @main / @{branch}, hiding any
-          # regression introduced by the PR.
-          python3 -I - <<'PY'
-          import re, pathlib
-          pat = re.compile(
-              r'(SkylineCommunications/_ReusableWorkflows/\.github/actions/[A-Za-z0-9._-]+)@[A-Za-z0-9._/-]+'
-          )
-          targets = list(pathlib.Path('.github/workflows').glob('*.yml')) \
-                  + list(pathlib.Path('.github/actions').glob('*/action.yml'))
-          for p in targets:
-              s = p.read_text(encoding='utf-8')
-              new = pat.sub(r'\1@test-downstream', s)
-              if new != s:
-                  p.write_text(new, encoding='utf-8')
-                  print(f'rewrote {p}')
-          PY
-
-          if ! git diff --quiet; then
-            git add .github/workflows .github/actions
-            git commit -m "test-downstream: pin composite actions to @test-downstream"
-          fi
-
-          git tag -f test-downstream
-          git push -f origin test-downstream
-
-          echo "tag_sha=$(git rev-parse 'test-downstream^{commit}')" >> "$GITHUB_OUTPUT"
 
       - name: Dispatch to target repos
         if: steps.targets.outputs.has_targets == 'true'

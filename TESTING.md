@@ -19,7 +19,7 @@ flowchart TD
     PR -->|maintainer comments /test| TD["Test Downstream.yml (runs from main)"]
       MAIN["manual workflow_dispatch on main"] -->|test-all, no source PR| TD
       PR -->|maintainer comments /prepare-test| MANUAL["Create/update per-PR tag<br/>test-pr-&lt;number&gt;<br/>with self-consistent action refs"]
-    TD -->|1. map changed workflows AND composite actions| MAP[DOWNSTREAM_MAP]
+    TD -->|1. map changed workflows, agentic sources and composite actions| MAP[DOWNSTREAM_MAP]
       TD -->|2. force-push tag from PR head or main| TAG[(test-downstream tag)]
     TD -->|3. repository_dispatch<br/>pr_number, head_sha, tag_sha, correlation_id| RCV[pr-regression.yml receivers]
     RCV -->|verify-tag: ls-remote vs tag_sha| TAG
@@ -53,10 +53,13 @@ Comment `/prepare-test` on an internal PR to create or update a persistent
 review the exact head and comment `/prepare-test <40-character-head-sha>`.
 The command requires write access to the repository.
 
-The tag points to a synthetic commit based on the current PR head. Every
-cross-repository composite-action reference in the workflows and composite
-actions is rewritten to the same `test-pr-<number>` tag, so manual tests use a
-self-consistent version of the PR instead of loading actions from `main`.
+The tag points to a synthetic commit based on the current PR head. Ordinary
+workflows and composite actions use `@test-pr-<number>` for same-repository
+composite actions instead of loading them from `main`. Compiled GitHub Agentic
+Workflows (`*.lock.yml`) keep those actions pinned to an immutable SHA: the
+test snapshot containing the repinned nested actions. Their `uses:` entries
+and gh-aw action manifest are updated together. The Markdown source, source
+hashes, third-party pins, and production refs are unchanged.
 
 Use the generated ref from a manual caller, for example:
 
@@ -71,6 +74,13 @@ again after an internal PR changes, or review the new fork head and run
 `/prepare-test <new-head-sha>`; this force-updates that PR's tag. Each PR has
 its own tag, so preparing a manual ref does not move or interfere with the
 shared `test-downstream` tag used by the integration-test battery.
+
+For an agentic workflow, call its compiled `*.lock.yml` at `@test-pr-<number>`
+from a manual caller in an approved test repository. For OKF source sync, use
+a merged fixture PR and set `preview: true` so the workflow does not publish.
+Compile the Markdown with `gh aw compile` and commit the generated lock before
+requesting a test ref. Tag preparation validates the action pins; it does not
+recompile the workflow, bypass gh-aw freshness checks, or run the agent.
 
 ## Preparing downstream fix pull requests
 
@@ -95,7 +105,8 @@ compatibility validation; use `/test` for that validation. Repository names
 mentioned inside acceptance criteria do not select additional targets.
 
 The command validates every selected repository against `DOWNSTREAM_MAP` and
-the PR's changed workflows and composite-action consumers. Missing or malformed
+the PR's affected workflows, including compiled agentic workflows whose
+Markdown source or composite actions changed. Missing or malformed
 sections, duplicate targets, unknown repositories, and repositories unaffected
 by the PR fail the entire plan before downstream changes. The old unscoped
 bullet-list format is rejected rather than broadcast to all mapped consumers.
@@ -245,6 +256,14 @@ the supported battery.
 5. Merging is possible only with the status green (when configured as a
    required check).
 
+`/test`, `/test-all`, `/retest`, and manual test-all use the same test-ref
+preparation as `/prepare-test`. Changes to an agentic Markdown source count
+as changes to its compiled workflow. If `/test` detects an affected
+`*.lock.yml` but no mapped receivers, it prepares `test-downstream` and
+reports the battery as not applicable; no agent runs and there is nothing to
+retry. OKF has no mapped receiver. Use `/prepare-test` for a stable per-PR
+ref for its manual preview.
+
 ## Admin prerelease command
 
 `Create Prerelease Workflow.yml` runs from an `issue_comment` caller on the
@@ -342,8 +361,8 @@ changed actions to the workflows that consume them and dispatches those repos.
 - **Fork status initialization**: the `pull_request` token cannot post a commit
    status on a fork head. The required check remains expected until the trusted
    `/test <head-sha>` or `/test-all <head-sha>` run posts its pending status.
-- **`/test` runs `main`'s orchestrator** (`issue_comment` semantics): fixes to
-  `Test Downstream.yml` itself only take effect after merge.
+- **PR commands run `main`'s orchestrator** (`issue_comment` semantics): fixes
+  to `Test Downstream.yml` or its scripts only take effect after merge.
 - **WiX stable release and debian release flows**: not in the battery.
    Date-based release tags exceed MSI's ProductVersion major limit; a separate
    SemVer prerelease exercises WiX MSI publishing only to `dev` and `qa`.
