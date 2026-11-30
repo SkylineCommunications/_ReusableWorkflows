@@ -37,9 +37,10 @@ Single scenario: `gh workflow run <caller>.yml --repo <repo> --ref main -f corre
 Comment `/prepare-test` on an internal `_ReusableWorkflows` PR to create or
 update `test-pr-<number>`. For a fork PR, a write-access maintainer must review
 the exact head and comment `/prepare-test <40-character-head-sha>`. The command
-fails unless the supplied, API, and fetched PR-ref SHAs match. The generated
-tag rewrites all cross-repository composite-action references to that same tag.
-It does not dispatch the battery or interfere with `test-downstream`.
+fails unless the supplied, API, and fetched PR-ref SHAs match. It prepares the
+tag without dispatching the battery or moving `test-downstream`. To test a
+compiled agentic workflow, follow the
+[manual preview procedure](../../../TESTING.md#preparing-a-ref-for-manual-testing).
 
 ## Cross-repository fix preparation
 
