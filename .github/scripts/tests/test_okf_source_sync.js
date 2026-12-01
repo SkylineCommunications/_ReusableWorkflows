@@ -26,12 +26,21 @@ const selectScript = scriptFrom(
   "          script: |\n",
 );
 const reviewScript = scriptFrom(
-  ".github/workflows/OKF Source Sync Review Workflow.yml",
+  ".github/workflows/okf-source-sync-review.yml",
   "          script: |\n",
 );
 const owner = "example";
 const repo = "docs";
 const sha = "a".repeat(40);
+
+test("nested reviewer workflow resolves to an existing literal filename", () => {
+  for (const file of [".github/workflows/okf-source-sync.md", ".github/workflows/okf-source-sync.lock.yml"]) {
+    const text = fs.readFileSync(path.join(root, file), "utf8");
+    const match = text.match(/^\s+uses: (\.\/\.github\/workflows\/[^\r\n]+)$/m);
+    assert.ok(match, `${file} must call a nested reviewer workflow`);
+    assert.ok(fs.existsSync(path.join(root, match[1])), `${file} must use a real literal path`);
+  }
+});
 
 function sourcePr(overrides = {}) {
   return {

@@ -18,7 +18,7 @@ across the fleet and can be evolved in a single place.
 | `Update Catalog Details Workflow.yml`                     | Update Catalog metadata on release.                                           |
 | `Create Prerelease Workflow.yml`                           | Admin-only `/create-prerelease` command for forked NuGet PRs.                 |
 | `okf-source-sync.lock.yml`                                | Copilot-assisted OKF updates for merged source PRs, with configurable PR reuse. |
-| `OKF Source Sync Review Workflow.yml`                      | Requests the original source PR author to review a generated OKF sync PR.      |
+| `okf-source-sync-review.yml`                              | Requests the original source PR author to review a generated OKF sync PR.      |
 
 ### OKF source sync
 
@@ -90,7 +90,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-    uses: SkylineCommunications/_ReusableWorkflows/.github/workflows/OKF%20Source%20Sync%20Review%20Workflow.yml@main
+    uses: SkylineCommunications/_ReusableWorkflows/.github/workflows/okf-source-sync-review.yml@main
 ```
 
 The called workflow only acts after a successful run, matches the generated

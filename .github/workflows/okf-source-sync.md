@@ -182,7 +182,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-    uses: ./.github/workflows/OKF%20Source%20Sync%20Review%20Workflow.yml
+    uses: ./.github/workflows/okf-source-sync-review.yml
     with:
       generated-pr-number: ${{ fromJSON(needs.safe_outputs.outputs.created_pr_number || needs.prepare.outputs.target || '0') }}
       source-pr-number: ${{ inputs.source-pr }}

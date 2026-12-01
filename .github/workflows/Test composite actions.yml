@@ -13,7 +13,7 @@ on:
       - '.github/workflows/Test composite actions.yml'
       - '.github/workflows/okf-source-sync.md'
       - '.github/workflows/okf-source-sync.lock.yml'
-      - '.github/workflows/OKF Source Sync Review Workflow.yml'
+      - '.github/workflows/okf-source-sync-review.yml'
       - '.github/scripts/tests/test_okf_source_sync.js'
   pull_request:
     paths:
@@ -21,7 +21,7 @@ on:
       - '.github/workflows/Test composite actions.yml'
       - '.github/workflows/okf-source-sync.md'
       - '.github/workflows/okf-source-sync.lock.yml'
-      - '.github/workflows/OKF Source Sync Review Workflow.yml'
+      - '.github/workflows/okf-source-sync-review.yml'
       - '.github/scripts/tests/test_okf_source_sync.js'
   workflow_dispatch:
 
