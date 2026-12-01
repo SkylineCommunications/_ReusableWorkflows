@@ -416,10 +416,13 @@ jobs:
           }
 
           $expectedValue = '{0}:{1}' -f $nameNode.InnerText, $versionNode.InnerText
-          if ([string]::Equals($secretValue, $expectedValue, [StringComparison]::Ordinal)) {
-            'enabled=true' >> $env:GITHUB_OUTPUT
-            "version=$($versionNode.InnerText)" >> $env:GITHUB_OUTPUT
-            Write-Output 'Connector compare exception approved for this revision.'
+          foreach ($entry in ($secretValue -split '\|')) {
+            if ([string]::Equals($entry, $expectedValue, [StringComparison]::Ordinal)) {
+              'enabled=true' >> $env:GITHUB_OUTPUT
+              "version=$($versionNode.InnerText)" >> $env:GITHUB_OUTPUT
+              Write-Output 'Connector compare exception approved for this revision.'
+              break
+            }
           }
         shell: pwsh
 

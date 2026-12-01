@@ -174,22 +174,24 @@ before validation, packaging, and Catalog jobs; there is no SDK/Legacy dispatch.
 
 ### SDK connector compare exception
 
-For one SDK connector revision, the compare-based quality checks can be skipped
-by setting the optional `skip-connector-compare` secret in the
-`kv-master-cicd-secrets` Azure Key Vault to the exact `Name:Version` from the
-solution's `protocol.xml` (for example, `My Connector:2.0.0.7`). Matching is
-case- and whitespace-sensitive and requires OIDC. A missing or nonmatching
-secret does not change the quality gate. A Key Vault lookup error produces a
-warning without granting an exception; all normal validation and compare checks
-remain mandatory, so an otherwise clean build can still pass.
+To skip compare-based quality checks for SDK connector revisions, set the
+optional `skip-connector-compare` secret in the `kv-master-cicd-secrets` Azure
+Key Vault to the exact `Name:Version` from each solution's `protocol.xml`.
+Separate multiple entries with `|`, for example
+`My Connector:2.0.0.7|Other Connector:1.0.0.3`. A single `Name:Version` still
+works. Matching is case- and whitespace-sensitive, so do not add spaces around
+the separator. OIDC is required. A missing or nonmatching secret does not
+change the quality gate. A Key Vault lookup error produces a warning without
+granting an exception; all normal validation and compare checks remain
+mandatory, so an otherwise clean build can still pass.
 
 The validator and compare commands still run; only compare-dependent gate
 failures are waived. Validation results are required, and critical issues still
 fail the gate, as do major or minor issues for an initial version without a
 previous revision. Unit tests and SonarCloud are unaffected. The summary
 identifies the skipped compare checks and Major Change Checker. Remove the
-secret when the exception is no longer needed; its single value authorizes only
-one connector revision at a time.
+entry when an exception is no longer needed, or remove the secret when no
+exceptions remain.
 
 ### 2 November 2026 workflow retirement
 
