@@ -51,8 +51,12 @@ $global:LASTEXITCODE=0
                 encoding="utf-8",
             )
 
+            approved_output = ["enabled=true", "version=2.0.0.7"]
             for mode, value, expected_exit, expected_output in (
-                ("match", "Widget:2.0.0.7", 0, ["enabled=true", "version=2.0.0.7"]),
+                ("match", "Widget:2.0.0.7", 0, approved_output),
+                ("list-match", "Other Connector:1.0.0.3|Widget:2.0.0.7", 0, approved_output),
+                ("list-duplicate", "Widget:2.0.0.7|Other Connector:1.0.0.3|Widget:2.0.0.7", 0, approved_output),
+                ("list-partial-match", "Other Widget:2.0.0.7|Widget:2.0.0.70", 0, []),
                 ("mismatch", "widget:2.0.0.7", 0, []),
                 ("whitespace", "Widget:2.0.0.7 ", 0, []),
                 ("missing", "", 0, []),
@@ -80,8 +84,8 @@ $global:LASTEXITCODE=0
                     visible_output = "\n".join(
                         line for line in result.stdout.splitlines() if not line.startswith("::add-mask::")
                     )
-                    if value:
-                        self.assertNotIn(value, visible_output)
+                    for entry in filter(None, value.split("|")):
+                        self.assertNotIn(entry, visible_output)
 
     def run_gate(self, name, *, exception, version="2.0.0.7", counts=(0, 2, 3),
                  validate=True, partial_compare=False, lookup_failed=False, compare_version=None,
