@@ -45,7 +45,7 @@ jobs:
       pull-requests: write
     steps:
       - name: Reject unsafe trigger
-        uses: SkylineCommunications/_ReusableWorkflows/.github/actions/guard-trigger@main
+        uses: SkylineCommunications/_ReusableWorkflows/.github/actions/guard-trigger@test-pr-202
 
       - name: Request review from original source PR author
         uses: actions/github-script@v9.0.0
