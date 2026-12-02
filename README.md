@@ -35,8 +35,8 @@ branch prefix and workflow marker; ambiguous or modified identities fail
 closed. Existing update PRs created with other credentials need manual
 resolution before enabling this workflow. The agent reports conflicts or
 insufficient evidence instead of overwriting changes. `preview` defaults to
-`true`; set it to `false` to publish. The publisher also blocks protected
-filenames such as `README.md`, including under `OKF/`.
+`true`; set it to `false` to publish. The publisher blocks protected
+filenames such as `README.md`, except the collection ledger `OKF/README.md`.
 
 For example, a caller can dispatch from a validated merged-PR trigger:
 

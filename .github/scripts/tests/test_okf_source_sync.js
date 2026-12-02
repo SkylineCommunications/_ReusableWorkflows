@@ -42,6 +42,21 @@ test("nested reviewer workflow resolves to an existing literal filename", () => 
   }
 });
 
+test("compiled publishers allow only the collection README exception", () => {
+  const lock = fs.readFileSync(path.join(root, ".github/workflows/okf-source-sync.lock.yml"), "utf8").replace(/\r\n/g, "\n");
+  for (const name of ["GH_AW_SAFE_OUTPUTS_CONFIG", "GH_AW_SAFE_OUTPUTS_HANDLER_CONFIG"]) {
+    const match = lock.match(new RegExp(`^\\s*${name}: (".*")$`, "m"));
+    assert.ok(match, `${name} must be present in the compiled workflow`);
+    const config = JSON.parse(JSON.parse(match[1]));
+    for (const type of ["create_pull_request", "push_to_pull_request_branch"]) {
+      assert.equal(config[type].protected_files_policy, "blocked");
+      assert.deepEqual(config[type].protected_files_path_exclude, ["OKF/README.md"]);
+      assert.ok(config[type].protected_files.includes("README.md"));
+      assert.deepEqual(config[type].allowed_files, ["OKF/**"]);
+    }
+  }
+});
+
 function sourcePr(overrides = {}) {
   return {
     number: 10,

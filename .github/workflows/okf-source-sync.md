@@ -202,7 +202,9 @@ safe-outputs:
     branch-prefix: automation/okf-source-sync-pr/
     body-footer: "Source-sync for merged PR #${{ inputs.source-pr }}"
     allowed-files: [OKF/**]
-    protected-files: blocked
+    protected-files:
+      policy: blocked
+      exclude: [/OKF/README.md]
     fallback-as-issue: false
     if-no-changes: ignore
   push-to-pull-request-branch:
@@ -210,7 +212,9 @@ safe-outputs:
     max: 1
     staged: ${{ inputs.preview || needs.prepare.outputs.target == '' }}
     allowed-files: [OKF/**]
-    protected-files: blocked
+    protected-files:
+      policy: blocked
+      exclude: [/OKF/README.md]
     fallback-as-pull-request: false
     if-no-changes: ignore
 ---
@@ -243,9 +247,11 @@ unrelated drift.
 
 Edit only `OKF/**`, preserving identifiers, provenance, authority boundaries
 and review status. Keep new or unreviewed content in draft. Update indexes
-and logs only when the bundle conventions require it. If no source-backed
-change remains, use `noop`. If coverage cannot be established, use
-`report_incomplete` rather than publishing.
+and logs only when the bundle conventions require it. `OKF/README.md` may be
+updated for collection provenance; other protected files, including other
+`README.md` files, are blocked. If a necessary change requires a blocked file,
+use `report_incomplete`. If no source-backed change remains, use `noop`. If
+coverage cannot be established, use `report_incomplete` rather than publishing.
 
 For meaningful changes, include `Source-sync for merged PR #${{ inputs.source-pr }}`
 and the merge SHA, changed sources and affected concepts in the commit
@@ -254,6 +260,12 @@ message. If an existing PR was selected, commit on its branch and call
 and include the same details in the PR body. Never use a different PR or
 create a fallback PR.
 
-When `${{ inputs.preview }}` is true, report the proposed files and use the
-staged safe output for a preview. Local commits are allowed for that preview,
-but do not publish a branch, PR, issue, comment, assignment or review request.
+When `${{ inputs.preview }}` is true, the safe-output handlers for both PR
+creation and PR branch updates are configured in staged mode. Call the same
+appropriate safe-output tool as above: it records a request for the handler,
+which previews the changes without publishing them. The tool's generic
+description may describe a real push, but the handler enforces staged mode
+for this run. Do not infer this workflow's configuration from similarly named
+files in the caller repository. Report the proposed files; local commits are
+allowed, but do not use git push or directly publish a branch, PR, issue,
+comment, assignment or review request.
