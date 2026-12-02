@@ -442,6 +442,25 @@ jobs:
           echo "is_cross_repository=$(echo "$pr_json" | jq -r '.isCrossRepository')" >> "$GITHUB_OUTPUT"
           echo "PR #${{ github.event.issue.number }}: branch=$head_ref sha=$head_sha"
 
+      - name: Comment when a fork /test is missing its SHA
+        if: github.event_name == 'issue_comment'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          IS_CROSS_REPOSITORY: ${{ steps.pr-details.outputs.is_cross_repository }}
+          API_HEAD_SHA: ${{ steps.pr-details.outputs.head_sha }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          if [[ "$IS_CROSS_REPOSITORY" == 'true' && "$COMMENT_BODY" =~ ^/test[[:blank:]]*$ ]]; then
+            message="Downstream tests were not started. A maintainer with write access must review the exact head commit of this fork PR and then comment \`/test $API_HEAD_SHA\`."
+            echo "::error::$message"
+            gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
+              -f body="$message" --silent
+            exit 1
+          fi
+
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
