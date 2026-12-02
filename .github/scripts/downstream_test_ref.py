@@ -2,8 +2,11 @@
 
 import argparse
 import json
+import os
 import re
 import subprocess
+import sys
+import tempfile
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path, PurePosixPath
 
@@ -24,8 +27,10 @@ MANIFEST = re.compile(r"^# gh-aw-manifest: ([^\r\n]*)", re.MULTILINE)
 SHA = re.compile(r"[0-9a-f]{40}", re.IGNORECASE)
 
 
-def git_output(*args: str) -> str:
-    return subprocess.check_output(["git", *args]).decode("utf-8")
+def git_output(
+    *args: str, stdin: bytes | None = None, env: dict[str, str] | None = None
+) -> str:
+    return subprocess.check_output(["git", *args], input=stdin, env=env).decode("utf-8")
 
 
 def git_paths(*args: str) -> list[PurePosixPath]:
@@ -128,47 +133,69 @@ def repin_lockfile(path: PurePosixPath, contents: str, action_sha: str, availabl
     )
 
 
-def tracked_yaml_files() -> Iterator[PurePosixPath]:
-    for entry in git_output("ls-files", "--stage", "-z", "--", str(WORKFLOWS), str(ACTIONS)).split("\0"):
+def tracked_yaml_files(head: str) -> Iterator[tuple[PurePosixPath, str, str]]:
+    entries = git_output("ls-tree", "-r", "-z", head, "--", str(WORKFLOWS), str(ACTIONS))
+    for entry in entries.split("\0"):
         if not entry:
             continue
         info, filename = entry.split("\t", 1)
         path = PurePosixPath(filename)
         if is_workflow(path) or is_action(path):
-            if info.split()[0] not in {"100644", "100755"}:
+            mode, kind, oid = info.split()
+            if kind != "blob" or mode not in {"100644", "100755"}:
                 raise ValueError(f"{path}: expected a regular tracked YAML file.")
-            yield path
+            yield path, mode, oid
 
 
 def rewrite_files(
-    paths: Iterable[PurePosixPath], rewrite: Callable[[PurePosixPath, str], str], message: str
-) -> None:
-    changed = []
-    for path in paths:
-        file = Path(*path.parts)
-        contents = file.read_bytes().decode("utf-8")
+    parent: str,
+    files: Iterable[tuple[PurePosixPath, str, str]],
+    rewrite: Callable[[PurePosixPath, str], str],
+    message: str,
+) -> str:
+    index_entries = bytearray()
+    for path, mode, oid in files:
+        contents = git_output("cat-file", "blob", oid)
         rewritten = rewrite(path, contents)
         if rewritten != contents:
-            file.write_bytes(rewritten.encode("utf-8"))
-            changed.append(path.as_posix())
-            print(f"Repinned {path.as_posix()!r}", flush=True)
-    if changed:
-        subprocess.run(["git", "--literal-pathspecs", "commit", "-m", message, "--only", "--", *changed], check=True)
+            oid = git_output("hash-object", "-w", "--stdin", stdin=rewritten.encode("utf-8")).strip()
+            index_entries.extend(f"{mode} {oid}\t{path.as_posix()}\0".encode("utf-8"))
+            print(f"Repinned {path.as_posix()!r}", file=sys.stderr, flush=True)
+    if not index_entries:
+        return parent
+
+    # Update objects through a temporary index without materializing the PR tree.
+    with tempfile.TemporaryDirectory() as directory:
+        env = os.environ | {"GIT_INDEX_FILE": str(Path(directory) / "index")}
+        subprocess.run(["git", "read-tree", parent], env=env, check=True)
+        git_output("update-index", "-z", "--index-info", stdin=bytes(index_entries), env=env)
+        tree = git_output("write-tree", env=env).strip()
+    return git_output("commit-tree", tree, "-p", parent, "-m", message).strip()
 
 
-def build_test_commit(test_ref: str) -> None:
-    files = list(tracked_yaml_files())
-    locks = [path for path in files if is_workflow(path) and path.name.endswith(".lock.yml")]
-    rewrite_files(
-        (path for path in files if path not in locks),
+def build_test_commit(test_ref: str, head: str) -> str:
+    ordinary = []
+    locks = []
+    available_actions = set()
+    for entry in tracked_yaml_files(head):
+        path, _, _ = entry
+        if is_workflow(path) and path.name.endswith(".lock.yml"):
+            locks.append(entry)
+        else:
+            ordinary.append(entry)
+        if is_action(path):
+            available_actions.add(ACTION_PREFIX + path.parent.name)
+
+    action_sha = rewrite_files(
+        head,
+        ordinary,
         lambda _, contents: COMPOSITE_REF.sub(rf"\g<action>@{test_ref}", contents),
         f"{test_ref}: pin composite actions to @{test_ref}",
     )
     # A lockfile cannot embed the SHA of its own commit. Pin it to the parent
     # snapshot, which already contains the rewritten nested composite refs.
-    action_sha = git_output("rev-parse", "HEAD").strip()
-    available_actions = {ACTION_PREFIX + path.parent.name for path in files if is_action(path)}
-    rewrite_files(
+    return rewrite_files(
+        action_sha,
         locks,
         lambda path, contents: repin_lockfile(path, contents, action_sha, available_actions),
         f"{test_ref}: pin agentic workflow actions to {action_sha}",
@@ -189,6 +216,7 @@ def main() -> None:
     affected.add_argument("head", type=parse_sha)
     build = commands.add_parser("build")
     build.add_argument("test_ref")
+    build.add_argument("head", type=parse_sha)
     args = parser.parse_args()
 
     if args.command == "affected":
@@ -197,7 +225,7 @@ def main() -> None:
     else:
         if not re.fullmatch(r"test-(?:downstream|pr-[1-9][0-9]*)", args.test_ref):
             parser.error("expected test-downstream or test-pr-<number>")
-        build_test_commit(args.test_ref)
+        print(build_test_commit(args.test_ref, args.head))
 
 
 if __name__ == "__main__":

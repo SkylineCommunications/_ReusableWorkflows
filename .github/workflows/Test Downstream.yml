@@ -95,7 +95,7 @@ jobs:
           || startsWith(github.event.comment.body, '/prepare-test '))
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
       issues: write
       pull-requests: write
 
@@ -139,21 +139,25 @@ jobs:
           echo "head_ref=$(jq -r '.headRefName' <<<"$pr_json")" >> "$GITHUB_OUTPUT"
           echo "is_cross_repository=$(jq -r '.isCrossRepository' <<<"$pr_json")" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/checkout@v7
+      - name: Checkout orchestrator
+        uses: actions/checkout@v7
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 0
-          token: ${{ secrets.DOWNSTREAM_PAT }}
+          persist-credentials: false
 
       - name: Verify command and immutable PR head
         id: verified
+        shell: bash
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           COMMENT_BODY: ${{ github.event.comment.body }}
           IS_CROSS_REPOSITORY: ${{ steps.pr-details.outputs.is_cross_repository }}
           API_HEAD_SHA: ${{ steps.pr-details.outputs.head_sha }}
           PR_NUMBER: ${{ github.event.issue.number }}
         run: |
           set -euo pipefail
-          git fetch --no-tags origin \
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' fetch --no-tags origin \
             "+refs/pull/$PR_NUMBER/head:refs/remotes/pull/$PR_NUMBER/head"
           fetched_sha=$(git rev-parse "refs/remotes/pull/$PR_NUMBER/head^{commit}")
           python3 .github/scripts/validate_pr_command.py \
@@ -164,7 +168,7 @@ jobs:
             --fetched-head-sha "$fetched_sha" \
             --github-output "$GITHUB_OUTPUT"
 
-      - name: Build and publish self-consistent manual test tag
+      - name: Build self-consistent manual test commit
         id: build-tag
         shell: bash
         env:
@@ -176,17 +180,20 @@ jobs:
 
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git config user.name "github-actions[bot]"
-          git checkout -B "prepare-test-pr-$PR_NUMBER" "$HEAD_SHA"
+          tag_sha=$(python3 -I .github/scripts/downstream_test_ref.py build "$test_ref" "$HEAD_SHA")
 
-          # Load the helper from the trusted orchestrator, not the PR checkout.
-          git show "$GITHUB_SHA:.github/scripts/downstream_test_ref.py" \
-            | python3 -I - build "$test_ref"
+          printf 'test_ref=%s\ntag_sha=%s\n' "$test_ref" "$tag_sha" >> "$GITHUB_OUTPUT"
 
-          git tag -f "$test_ref"
-          git push -f origin "refs/tags/$test_ref"
-
-          echo "test_ref=$test_ref" >> "$GITHUB_OUTPUT"
-          echo "tag_sha=$(git rev-parse "$test_ref^{commit}")" >> "$GITHUB_OUTPUT"
+      - name: Publish manual test tag
+        id: publish-tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.DOWNSTREAM_PAT }}
+          TEST_REF: ${{ steps.build-tag.outputs.test_ref }}
+          TAG_SHA: ${{ steps.build-tag.outputs.tag_sha }}
+        run: |
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            push --force origin "$TAG_SHA:refs/tags/$TEST_REF"
 
       - name: Comment manual test ref
         env:
@@ -363,7 +370,7 @@ jobs:
       )
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
       issues: write
       pull-requests: write
       statuses: write
@@ -464,21 +471,21 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-          # Use a PAT with `workflow` scope so we can push changes
-          # under .github/workflows/. GITHUB_TOKEN cannot do this even
-          # with `contents: write` — GitHub explicitly blocks it.
-          token: ${{ secrets.DOWNSTREAM_PAT }}
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
       - name: Verify manual main revision
         if: github.event_name == 'workflow_dispatch'
         id: manual
         shell: bash
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EVENT_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
           checkout_sha=$(git rev-parse HEAD)
-          main_sha=$(git ls-remote --exit-code origin refs/heads/main | cut -f1)
+          main_sha=$(git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            ls-remote --exit-code origin refs/heads/main | cut -f1)
           if [[ "$EVENT_SHA" != "$checkout_sha" || "$EVENT_SHA" != "$main_sha" ]]; then
             echo "::error title=Main moved::The manual run must test the current main commit. Dispatch it again."
             exit 1
@@ -489,7 +496,9 @@ jobs:
       - name: Verify command and immutable PR head
         if: github.event_name == 'issue_comment'
         id: verified
+        shell: bash
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           COMMENT_BODY: ${{ github.event.comment.body }}
           IS_CROSS_REPOSITORY: ${{ steps.pr-details.outputs.is_cross_repository }}
           API_HEAD_SHA: ${{ steps.pr-details.outputs.head_sha }}
@@ -503,7 +512,7 @@ jobs:
             *) echo "::error::Unsupported test command"; exit 1 ;;
           esac
 
-          git fetch --no-tags origin \
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' fetch --no-tags origin \
             "+refs/pull/$PR_NUMBER/head:refs/remotes/pull/$PR_NUMBER/head"
           fetched_sha=$(git rev-parse "refs/remotes/pull/$PR_NUMBER/head^{commit}")
           python3 .github/scripts/validate_pr_command.py \
@@ -514,8 +523,23 @@ jobs:
             --fetched-head-sha "$fetched_sha" \
             --github-output "$GITHUB_OUTPUT"
 
+      - name: Load previous battery state
+        id: prior
+        if: steps.verified.outputs.command == '/retest'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ steps.verified.outputs.head_sha }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          state=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments?per_page=100" \
+            | python3 -I .github/scripts/downstream_test_comments.py retry-state "$HEAD_SHA")
+          printf 'state=%s\n' "$state" >> "$GITHUB_OUTPUT"
+
       - name: Set commit status to pending
         if: github.event_name == 'issue_comment'
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HEAD_SHA: ${{ steps.verified.outputs.head_sha }}
@@ -526,36 +550,6 @@ jobs:
             -f description='Downstream test battery is running...' \
             -f target_url='${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}' \
             --silent
-
-      - name: Load previous battery state
-        id: prior
-        if: steps.verified.outputs.command == '/retest'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HEAD_SHA: ${{ steps.verified.outputs.head_sha }}
-          PR_NUMBER: ${{ github.event.issue.number }}
-        run: |
-          set -euo pipefail
-          MARKER='<!-- sticky:test-downstream -->'
-          body=$(gh api --paginate \
-            "repos/${{ github.repository }}/issues/$PR_NUMBER/comments" \
-            --jq ".[] | select(.body | contains(\"$MARKER\")) | .body" | head -c 65536)
-
-          state=$(grep -oP '(?<=<!-- state:test-downstream ).*(?= -->)' <<<"$body" | tail -n1 || true)
-          if [[ -z "$state" ]]; then
-            echo "::error::No previous battery result found on this PR — run /test or /test-all first."
-            exit 1
-          fi
-
-          prior_head=$(jq -r '.head_sha' <<<"$state")
-          if [[ "$prior_head" != "$HEAD_SHA" ]]; then
-            echo "::error::The PR head moved since the previous battery ($prior_head → $HEAD_SHA); earlier results no longer apply. Run /test again."
-            exit 1
-          fi
-
-          echo "Previous battery state loaded:"
-          jq . <<<"$state"
-          echo "state=$state" >> "$GITHUB_OUTPUT"
 
       - name: Map changed files to affected workflows
         if: github.event_name == 'issue_comment'
@@ -618,7 +612,7 @@ jobs:
           echo "$target_repos" >> "$GITHUB_OUTPUT"
           echo "EOF" >> "$GITHUB_OUTPUT"
 
-      - name: Build self-consistent test commit and force-push tag
+      - name: Build self-consistent test commit
         if: >-
           steps.targets.outputs.has_targets == 'true'
           || (steps.verified.outputs.command == '/test'
@@ -631,16 +625,20 @@ jobs:
           set -euo pipefail
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git config user.name "github-actions[bot]"
-          git checkout -B test-downstream-tmp "$HEAD_SHA"
+          tag_sha=$(python3 -I .github/scripts/downstream_test_ref.py build test-downstream "$HEAD_SHA")
+          printf 'tag_sha=%s\n' "$tag_sha" >> "$GITHUB_OUTPUT"
 
-          # Load the helper from the trusted orchestrator, not the PR checkout.
-          git show "$GITHUB_SHA:.github/scripts/downstream_test_ref.py" \
-            | python3 -I - build test-downstream
-
-          git tag -f test-downstream
-          git push -f origin refs/tags/test-downstream
-
-          echo "tag_sha=$(git rev-parse 'test-downstream^{commit}')" >> "$GITHUB_OUTPUT"
+      - name: Publish downstream test tag
+        if: steps.build-tag.outputs.tag_sha != ''
+        id: publish-tag
+        shell: bash
+        env:
+          # A PAT is required to push tags containing changes to workflow files.
+          GH_TOKEN: ${{ secrets.DOWNSTREAM_PAT }}
+          TAG_SHA: ${{ steps.build-tag.outputs.tag_sha }}
+        run: |
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            push --force origin "$TAG_SHA:refs/tags/test-downstream"
 
       - name: Comment no targets
         if: github.event_name == 'issue_comment' && steps.targets.outputs.has_targets == 'false'
@@ -648,8 +646,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HEAD_SHA: ${{ steps.verified.outputs.head_sha }}
+          PR_NUMBER: ${{ github.event.issue.number }}
           COMMAND: ${{ steps.verified.outputs.command }}
           TAG_SHA: ${{ steps.build-tag.outputs.tag_sha }}
+          PRIOR_STATE: ${{ steps.prior.outputs.state }}
         run: |
           set -euo pipefail
           MARKER='<!-- sticky:test-downstream -->'
@@ -668,15 +668,17 @@ jobs:
           {
             echo "$MARKER"
             echo "$message"
+            if [[ "$COMMAND" == "/retest" ]]; then
+              printf '\n<!-- state:test-downstream %s -->\n' "$PRIOR_STATE"
+            fi
           } > /tmp/pr-comment.md
 
           # Delete older sticky comments and repost so the result is always the
           # newest comment in the thread (no scrolling up to find it).
-          gh api --paginate \
-            "repos/${{ github.repository }}/issues/${{ github.event.issue.number }}/comments" \
-            --jq ".[] | select(.body | contains(\"$MARKER\")) | .id" \
-            | while read -r cid; do
-                gh api --method DELETE "repos/${{ github.repository }}/issues/comments/$cid" --silent
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments?per_page=100" \
+            | python3 -I .github/scripts/downstream_test_comments.py ids \
+            | while IFS= read -r cid; do
+                gh api --method DELETE "repos/$GITHUB_REPOSITORY/issues/comments/$cid" --silent
               done
 
           jq -Rs '{body: .}' < /tmp/pr-comment.md \
@@ -733,30 +735,27 @@ jobs:
 
       - name: Comment triggered repos
         if: github.event_name == 'issue_comment' && steps.targets.outputs.has_targets == 'true'
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+          HEAD_SHA: ${{ steps.verified.outputs.head_sha }}
+          DISPATCHED_REPOS: ${{ steps.dispatch.outputs.dispatched_repos }}
         run: |
           set -euo pipefail
           MARKER='<!-- sticky:test-downstream -->'
           {
-            echo "$MARKER"
-            cat <<'COMMENT_BODY'
-          ⏳ **Downstream tests triggered** from PR #${{ github.event.issue.number }} (`${{ steps.verified.outputs.head_sha }}`)
-
-          Triggered repos:
-          ${{ steps.dispatch.outputs.dispatched_repos }}
-
-          Polling for results...
-          COMMENT_BODY
+            printf '%s\n' "$MARKER"
+            printf '\n⏳ **Downstream tests triggered** from PR #%s (`%s`)\n\n' "$PR_NUMBER" "$HEAD_SHA"
+            printf 'Triggered repos:\n%s\n\nPolling for results...\n' "$DISPATCHED_REPOS"
           } > /tmp/pr-comment.md
 
           # Delete older sticky comments and repost so progress is always the
           # newest comment in the thread.
-          gh api --paginate \
-            "repos/${{ github.repository }}/issues/${{ github.event.issue.number }}/comments" \
-            --jq ".[] | select(.body | contains(\"$MARKER\")) | .id" \
-            | while read -r cid; do
-                gh api --method DELETE "repos/${{ github.repository }}/issues/comments/$cid" --silent
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments?per_page=100" \
+            | python3 -I .github/scripts/downstream_test_comments.py ids \
+            | while IFS= read -r cid; do
+                gh api --method DELETE "repos/$GITHUB_REPOSITORY/issues/comments/$cid" --silent
               done
 
           jq -Rs '{body: .}' < /tmp/pr-comment.md \
@@ -898,44 +897,40 @@ jobs:
 
       - name: Post results
         if: github.event_name == 'issue_comment' && steps.targets.outputs.has_targets == 'true'
+        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.issue.number }}
           HEAD_SHA: ${{ steps.verified.outputs.head_sha }}
           TAG_SHA: ${{ steps.build-tag.outputs.tag_sha }}
           RESULTS: ${{ steps.poll.outputs.results }}
+          RESULT_TABLE: ${{ steps.poll.outputs.result_table }}
+          OVERALL: ${{ steps.poll.outputs.overall }}
         run: |
           set -euo pipefail
           MARKER='<!-- sticky:test-downstream -->'
 
-          if [[ "${{ steps.poll.outputs.overall }}" == "success" ]]; then
+          if [[ "$OVERALL" == "success" ]]; then
             header="✅ **All downstream tests passed**"
           else
             header="❌ **Some downstream tests failed** — comment \`/retest\` to re-run only the failed repos."
           fi
 
-          cat <<COMMENT_BODY > /tmp/pr-results.md
-          ${MARKER}
-          ${header}
-
-          PR #${{ github.event.issue.number }} (${{ steps.verified.outputs.head_sha }})
-
-          ${{ steps.poll.outputs.result_table }}
-          COMMENT_BODY
-
           # Machine-readable state consumed by /retest.
-          results_json="$RESULTS"
-          if [[ -z "$results_json" ]]; then results_json='{}'; fi
-          state=$(jq -c -n --arg h "$HEAD_SHA" --arg t "$TAG_SHA" --argjson r "$results_json" \
-            '{head_sha: $h, tag_sha: $t, results: $r}')
-          printf '\n<!-- state:test-downstream %s -->\n' "$state" >> /tmp/pr-results.md
+          state=$(jq -c -n --arg h "$HEAD_SHA" --arg t "$TAG_SHA" --argjson r "$RESULTS" \
+            '{version: 1, head_sha: $h, tag_sha: $t, results: $r}')
+          {
+            printf '%s\n%s\n\n' "$MARKER" "$header"
+            printf 'PR #%s (%s)\n\n%s\n' "$PR_NUMBER" "$HEAD_SHA" "$RESULT_TABLE"
+            printf '\n<!-- state:test-downstream %s -->\n' "$state"
+          } > /tmp/pr-results.md
 
           # Delete older sticky comments and repost so the final result is always
           # the newest comment in the thread.
-          gh api --paginate \
-            "repos/${{ github.repository }}/issues/${{ github.event.issue.number }}/comments" \
-            --jq ".[] | select(.body | contains(\"$MARKER\")) | .id" \
-            | while read -r cid; do
-                gh api --method DELETE "repos/${{ github.repository }}/issues/comments/$cid" --silent
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments?per_page=100" \
+            | python3 -I .github/scripts/downstream_test_comments.py ids \
+            | while IFS= read -r cid; do
+                gh api --method DELETE "repos/$GITHUB_REPOSITORY/issues/comments/$cid" --silent
               done
 
           jq -Rs '{body: .}' < /tmp/pr-results.md \
