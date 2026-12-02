@@ -244,6 +244,8 @@ the supported battery.
    the exact head and append its full SHA to the command. This is privileged
    approval: the promoted workflow code runs in trusted battery repositories
    with their configured OIDC, signing, Catalog, package, and test credentials.
+   If `/test` omits the SHA on a fork PR, the workflow replies on the PR with
+   the command to run after review and does not start the battery.
 3. The orchestrator posts progress to a sticky PR comment (always reposted as
    the newest comment; processed command comments are collapsed as resolved)
    and finishes by setting the commit status. ❌ any receiver failed / no run
