@@ -53,10 +53,11 @@ Comment `/prepare-test` on an internal PR to create or update a persistent
 review the exact head and comment `/prepare-test <40-character-head-sha>`.
 The command requires write access to the repository.
 
-The tag points to a synthetic commit based on the current PR head. Ordinary
-workflows and composite actions use `@test-pr-<number>` for same-repository
-composite actions instead of loading them from `main`. Compiled GitHub Agentic
-Workflows (`*.lock.yml`) keep those actions pinned to an immutable SHA: the
+The tag points to a synthetic commit based on the verified PR head. The
+orchestrator builds it directly from Git objects without checking out PR
+files. Ordinary workflows and composite actions use `@test-pr-<number>` for
+same-repository composite actions instead of loading them from `main`.
+Compiled GitHub Agentic Workflows (`*.lock.yml`) keep those actions pinned to an immutable SHA: the
 test snapshot containing the repinned nested actions. Their `uses:` entries
 and gh-aw action manifest are updated together. The Markdown source, source
 hashes, third-party pins, and production refs are unchanged.
@@ -252,9 +253,10 @@ the supported battery.
    found / timeout; ✅ all receivers green.
 4. On transient failures (e.g. an Azure hiccup in one repo), comment `/retest`:
    only the repos that failed in the previous battery are re-dispatched, and
-   the earlier successes carry over into the final result. `/retest` refuses to
-   run when the PR head moved since the previous battery (results would no
-   longer apply) or when no previous battery result exists on the PR.
+   the earlier successes carry over into the final result. `/retest` only
+   accepts a GitHub Actions-authored result for the unchanged PR head. If
+   the head moved, the prior result is missing, or it predates retry-state
+   verification, run `/test` or `/test-all` again first.
 5. Merging is possible only with the status green (when configured as a
    required check).
 
