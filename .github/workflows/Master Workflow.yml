@@ -1177,6 +1177,8 @@ jobs:
     if: github.ref_type == 'tag' && needs.package_windows.outputs.has-nuget-packages == 'true'
     runs-on: ubuntu-latest
     needs: [ci, package_windows, check_oidc]
+    env:
+      IS_AZURE_ARTIFACTS: ${{ startsWith(inputs.nuget-push-source, 'https://pkgs.dev.azure.com/') }}
     steps:
       - name: Download Signed NuGet
         id: download-signed-nuget
@@ -1188,20 +1190,18 @@ jobs:
 
       - name: Azure Login
         uses: azure/login@v3
-        if: needs.check_oidc.outputs.use-oidc == 'true'
+        if: env.IS_AZURE_ARTIFACTS != 'true' && needs.check_oidc.outputs.use-oidc == 'true'
         with:
           client-id: ${{ needs.check_oidc.outputs.client-id }}
           tenant-id: ${{ needs.check_oidc.outputs.tenant-id }}
           subscription-id: ${{ needs.check_oidc.outputs.subscription-id }}
 
       - name: Load NuGet push secrets
+        if: env.IS_AZURE_ARTIFACTS != 'true' && needs.check_oidc.outputs.use-oidc == 'true'
         uses: SkylineCommunications/_ReusableWorkflows/.github/actions/load-secrets@main
         with:
           use-oidc: ${{ needs.check_oidc.outputs.use-oidc }}
-          secret-names: |
-            nuget-api-key-github
-          overrides: |
-            NUGET_API_KEY_GITHUB=${{ secrets.NUGET_API_KEY }}
+          secret-names: nuget-api-key-github
 
       - name: Wait for signed NuGet download
         wait: download-signed-nuget
@@ -1219,28 +1219,38 @@ jobs:
       - name: Push NuGet packages
         env:
           PUSH_SOURCE_INPUT: ${{ inputs.nuget-push-source }}
+          CALLER_NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
           REPO_OWNER: ${{ github.repository_owner }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PACKAGE_NAMES: ${{ steps.findcreatednuget.outputs.nugetPackageName }}
         run: |
-          # Determine push source
-          PUSH_SOURCE="$PUSH_SOURCE_INPUT"
-          if [ -z "$PUSH_SOURCE" ]; then
-            PUSH_SOURCE="https://nuget.pkg.github.com/$REPO_OWNER/index.json"
+          if [[ "$IS_AZURE_ARTIFACTS" == 'true' ]]; then
+            if [[ -z "$CALLER_NUGET_API_KEY" ]]; then
+              echo "::error::Azure Artifacts requires NUGET_API_KEY to be a PAT with Packaging (Read & write) scope and publish access to the feed."
+              exit 1
+            fi
+
+            config=$(mktemp "$RUNNER_TEMP/nuget-push.XXXXXXXX")
+            trap 'rm -f -- "$config"' EXIT
+            cat > "$config" <<'XML'
+          <configuration>
+            <packageSources>
+              <add key="AzureArtifacts" value="%PUSH_SOURCE_INPUT%" />
+            </packageSources>
+          </configuration>
+          XML
+            # Azure authenticates the source via Basic auth; the push API key is only a placeholder.
+            export NuGetPackageSourceCredentials_AzureArtifacts="Username=az;Password=$CALLER_NUGET_API_KEY;ValidAuthenticationTypes=Basic"
+            push_args=(--source AzureArtifacts --configfile "$config" --api-key AZ)
+          else
+            source="${PUSH_SOURCE_INPUT:-https://nuget.pkg.github.com/$REPO_OWNER/index.json}"
+            push_args=(--source "$source" --api-key "${CALLER_NUGET_API_KEY:-${NUGET_API_KEY_GITHUB:-$GH_TOKEN}}")
           fi
 
-          # Determine API key: use OIDC/user-provided key, else fall back to GITHUB_TOKEN
-          API_KEY="$NUGET_API_KEY_GITHUB"
-          if [ -z "$API_KEY" ]; then
-            API_KEY="$GH_TOKEN"
-          fi
-
-          IFS=$'\n'
-          for i in $PACKAGE_NAMES;
-          do
-              dotnet nuget push "$i" --api-key "$API_KEY" --source "$PUSH_SOURCE"
-          done
-          unset IFS
+          while IFS= read -r package; do
+            [[ -n "$package" ]] || continue
+            dotnet nuget push "$package" "${push_args[@]}"
+          done <<< "$PACKAGE_NAMES"
         shell: bash
 
   # ════════════════════════════════════════════════════════════════

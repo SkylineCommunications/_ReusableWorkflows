@@ -143,6 +143,27 @@ jobs:
     secrets: inherit
 ```
 
+### Publishing NuGet packages to Azure Artifacts
+
+For a release tag, set `nuget-push-source` to the HTTPS URL from Azure Artifacts'
+**Connect to feed → dotnet** page. Pass a PAT from the feed's organization as
+the existing `NUGET_API_KEY` secret:
+
+```yaml
+    with:
+      nuget-push-source: https://pkgs.dev.azure.com/example/project/_packaging/feed/nuget/v3/index.json
+    secrets:
+      NUGET_API_KEY: ${{ secrets.AZURE_ARTIFACTS_PUBLISH_PAT }}
+```
+
+For an organization-scoped feed, omit the `project/` segment. The PAT needs
+**Packaging (Read & write)** scope and its owner needs **Feed Publisher
+(Contributor)** or higher on the feed. The workflow uses the PAT to authenticate
+the package source; Azure's required `--api-key` is only a placeholder. No
+caller-side NuGet configuration is needed, and the workflow does not fall back
+to a GitHub token for `https://pkgs.dev.azure.com/` feeds. The default destination
+remains the calling repository owner's GitHub Packages registry.
+
 ### Preserving already-signed assemblies
 
 Before building WiX installers or DataMiner packages, the Windows packaging
