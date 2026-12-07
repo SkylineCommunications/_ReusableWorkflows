@@ -11,7 +11,7 @@ across the fleet and can be evolved in a single place.
 | --------------------------------------------------------- | ----------------------------------------------------------------------------- |
 | `Master Workflow.yml`                                     | Core CI/CD engine — build, validate, package, publish.                        |
 | `Connector Master Workflow.yml`                           | SDK-style connector pipeline (validator, Sonar, packaging, Catalog).          |
-| `Playwright Docker ACR Workflow.yml`                      | Build and push Playwright .NET test projects to Azure Container Registry.     |
+| `Playwright Docker ACR Workflow.yml`                      | Skyline only: build and push Playwright .NET test images to Azure Container Registry. |
 | `NuGet Solution Master Workflow.yml`                      | *(deprecated)* Thin redirect to `Master Workflow.yml` for public NuGet.       |
 | `Internal NuGet Solution Master Workflow.yml`             | *(deprecated)* Thin redirect to `Master Workflow.yml` for internal NuGet.     |
 | `DataMiner App Packages Master Workflow.yml`              | *(deprecated)* Thin redirect to `Master Workflow.yml` for app packages.       |
@@ -127,6 +127,9 @@ SDK requested in the checkout's root `global.json`. If `sdk.version` isn't set,
 the action installs and pins stable .NET 10. It does not change project target
 frameworks.
 
+If the solution is at `src/MySolution.sln`, pass just the file name to
+`solution-filter-name`. The workflow searches for that name recursively.
+
 ```yaml
 name: CI
 
@@ -138,7 +141,7 @@ jobs:
   ci:
     uses: SkylineCommunications/_ReusableWorkflows/.github/workflows/Master Workflow.yml@main
     with:
-      solution-path: src/MySolution.sln
+      solution-filter-name: MySolution.sln
       sonarcloud-project-name: my-org_my-repo
     secrets: inherit
 ```
@@ -243,7 +246,7 @@ jobs:
   ci:
     uses: SkylineCommunications/_ReusableWorkflows/.github/workflows/Master Workflow.yml@main
     with:
-      solution-path: src/MySolution.sln
+      solution-filter-name: MySolution.sln
       sonarcloud-project-name: my-org_my-repo
       oidc-client-id: ${{ vars.OIDC_CLIENT_ID }}
       oidc-tenant-id: ${{ vars.OIDC_TENANT_ID }}
@@ -349,15 +352,9 @@ For implementation details and action-level usage, see
 
 ## Playwright Docker ACR Workflow
 
-`Playwright Docker ACR Workflow.yml` builds .NET `LiveServiceTesting` test projects, packages them into Docker images, and pushes them to Azure Container Registry.
+**Do not use this workflow outside Skyline.** It packages .NET `LiveServiceTesting` test projects as Docker images and pushes them to Skyline's Azure Container Registry. Skyline's OIDC login does not require callers to pass registry credentials.
 
-**For templates, usage instructions, and deployment guides,** see:  
-[`SkylineCommunications/platform-delivery-deployments`](https://github.com/SkylineCommunications/platform-delivery-deployments/tree/main/templates/playwright-docker-acr)
-
-**Quick reference:**
-- SkylineCommunications repos: uses OIDC (no secrets needed)
-- External repos: pass `LIVESERVICETESTS_ACR_*` secrets explicitly
-- See [templates README](https://github.com/SkylineCommunications/platform-delivery-deployments/blob/main/templates/playwright-docker-acr/README.md) for quick start
+For Skyline caller setup, see the [quick start](https://github.com/SkylineCommunications/platform-delivery-deployments/blob/main/templates/playwright-docker-acr/README.md) and [deployment templates](https://github.com/SkylineCommunications/platform-delivery-deployments/tree/main/templates/playwright-docker-acr).
 
 ## Composite actions
 
