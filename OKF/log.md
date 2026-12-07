@@ -1,5 +1,9 @@
 # Bundle history
 
+## 2026-12-07
+
+- **Addition:** Added the [composite action catalog](actions/index.md) and one concept per `runs.using: composite` manifest at [source snapshot `20259e8`](https://github.com/SkylineCommunications/_ReusableWorkflows/tree/20259e8a8b815ebd3a24ce46b9ae445f98f8f2e6). Caller links distinguish direct `uses:` calls from shared scripts and smoke tests.
+
 ## 2026-12-04
 
 - **Initialization:** Created the [workflow catalog](workflows/index.md) and four shared concepts from the public repository's [`main` snapshot at `52d9e25`](https://github.com/SkylineCommunications/_ReusableWorkflows/tree/52d9e25b01f572c3cb627858d15024050d535852). The inventory uses `on.workflow_call`, including the compiled OKF entry point, rather than assuming every YAML file is reusable.

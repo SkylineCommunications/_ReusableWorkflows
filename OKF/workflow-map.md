@@ -3,7 +3,7 @@ type: architecture
 title: Workflow relationships and maintenance boundaries
 description: Separate direct reusable-workflow calls from event handoffs, composite actions and repository-only checks.
 status: draft
-generated: {by: "process:github-copilot", at: "2026-12-04T14:08:38Z"}
+generated: {by: "process:github-copilot", at: "2026-12-07T07:24:55Z"}
 sources:
   - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/52d9e25b01f572c3cb627858d15024050d535852/.github/instructions/reusable-workflows.instructions.md
   - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/52d9e25b01f572c3cb627858d15024050d535852/README.md
@@ -12,6 +12,8 @@ sources:
   - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/52d9e25b01f572c3cb627858d15024050d535852/.github/workflows/NuGet%20Solution%20Master%20Workflow.yml
   - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/52d9e25b01f572c3cb627858d15024050d535852/.github/workflows/Internal%20NuGet%20Solution%20Master%20Workflow.yml
   - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/52d9e25b01f572c3cb627858d15024050d535852/.github/workflows/DataMiner%20App%20Packages%20Master%20Workflow.yml
+  - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/20259e8a8b815ebd3a24ce46b9ae445f98f8f2e6/.github/workflows/Master%20Workflow.yml
+  - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/20259e8a8b815ebd3a24ce46b9ae445f98f8f2e6/.github/actions/unit-tests/action.yml
 ---
 
 # Workflow relationships and maintenance boundaries
@@ -30,7 +32,7 @@ These calls use relative workflow paths so the callee comes from the same commit
 
 - [Connector Master](workflows/connector-master.md) owns its SDK pipeline; it is not a wrapper around Master. Both publish packages to Catalog without calling [Update Catalog Details](workflows/catalog-details.md).
 - [Create Prerelease](workflows/create-prerelease.md) creates a tag in the **consumer**. A matching consumer `push.tags` workflow can then run. This is an event handoff, not another `uses` edge.
-- [Composite actions](https://github.com/SkylineCommunications/_ReusableWorkflows/blob/main/.github/actions/README.md) are called by **steps** inside jobs. They share logic such as SDK pinning, identity resolution, test-runner selection and quality summaries, not workflow-level permissions. Ordinary production references in this repository use `@main`; the compiled agentic workflow records immutable action pins.
+- [Composite actions](actions/index.md) are called by **steps** inside jobs. They share logic such as SDK pinning, identity resolution, test-runner selection and quality summaries, not workflow-level permissions. For example, Master calls [unit-tests](actions/unit-tests.md), which calls [detect-test-runner](actions/detect-test-runner.md) and [run-unit-tests](actions/run-unit-tests.md). Ordinary production references in this repository use `@main`; the compiled agentic workflow records immutable action pins.
 
 ## Extension and retirement decisions
 
