@@ -17,7 +17,7 @@ sources:
 
 The reusable entry point is the [compiled `okf-source-sync.lock.yml`](https://github.com/SkylineCommunications/_ReusableWorkflows/blob/main/.github/workflows/okf-source-sync.lock.yml). Its [Markdown definition](https://github.com/SkylineCommunications/_ReusableWorkflows/blob/main/.github/workflows/okf-source-sync.md) is authoring source, not a second callable workflow. Merely adding an OKF bundle does not invoke either file.
 
-A consumer supplies a verified PR merged into its own `main`. The preparation job checks its merge commit and changed-file list. The workflow compares declared sources, assesses the affected concepts, and can propose changes only under `OKF/**`. Runs are queued by repository. Preview stages publication; outside preview, an update can create a draft PR or append to a matching managed PR. After successful publication it can call [OKF source sync review](okf-source-sync-review.md).
+A consumer supplies a verified PR merged into its own `main`. The preparation job checks its merge commit and changed-file list. The [source-drift action](../actions/okf-source-sync.md) compares declared sources; the workflow assesses the affected concepts and can propose changes only under `OKF/**`. Runs are queued by repository. Preview stages publication; outside preview, an update can create a draft PR or append to a matching managed PR. After successful publication it can call [OKF source sync review](okf-source-sync-review.md).
 
 ## Caller contract
 
