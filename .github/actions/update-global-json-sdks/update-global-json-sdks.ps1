@@ -1,5 +1,5 @@
 # Central source of truth for all managed SDK versions.
-$DATAMINER_SDK_VERSION = '2.8.2'
+$DATAMINER_SDK_VERSION = '2.9.0'
 
 $dataMinerSdkPatterns = @(
     '^Skyline\.DataMiner\..*'
