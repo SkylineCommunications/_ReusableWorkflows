@@ -1,0 +1,69 @@
+name: Trigger OKF source sync
+
+on:
+  push:
+    branches:
+      - main
+
+permissions: {}
+
+jobs:
+  dispatch:
+    name: Identify validated merged PR
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      source-pr: ${{ steps.select.outputs.source-pr }}
+    steps:
+      - name: Guard trigger
+        uses: SkylineCommunications/_ReusableWorkflows/.github/actions/guard-trigger@main
+
+      - name: Select merged PR
+        id: select
+        uses: actions/github-script@v9.0.0
+        with:
+          script: |
+            const defaultBranch = (await github.rest.repos.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+            })).data.default_branch;
+
+            if (context.ref !== `refs/heads/${defaultBranch}`) {
+              return;
+            }
+
+            const commitSha = context.payload.after;
+            const { data: associatedPullRequests } =
+              await github.rest.repos.listPullRequestsAssociatedWithCommit({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                commit_sha: commitSha,
+              });
+            const pr = associatedPullRequests.find(candidate =>
+              candidate.merged_at &&
+              candidate.merge_commit_sha === commitSha &&
+              candidate.base.ref === defaultBranch &&
+              candidate.base.repo?.full_name === "SkylineCommunications/internal-docs");
+
+            if (!pr) {
+              return;
+            }
+
+            core.setOutput("source-pr", String(pr.number));
+
+  sync:
+    needs: dispatch
+    if: needs.dispatch.outputs.source-pr != ''
+    permissions:
+      actions: read
+      contents: write
+      issues: write
+      pull-requests: write
+      copilot-requests: write
+    uses: SkylineCommunications/_ReusableWorkflows/.github/workflows/okf-source-sync.lock.yml@main
+    with:
+      source-pr: ${{ fromJSON(needs.dispatch.outputs.source-pr) }}
+      pr-mode: per-pr
+      preview: false
