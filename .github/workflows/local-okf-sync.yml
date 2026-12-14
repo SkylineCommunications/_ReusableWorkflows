@@ -45,7 +45,7 @@ jobs:
               candidate.merged_at &&
               candidate.merge_commit_sha === commitSha &&
               candidate.base.ref === defaultBranch &&
-              candidate.base.repo?.full_name === "SkylineCommunications/internal-docs");
+              candidate.base.repo?.full_name === "SkylineCommunications/_ReusableWorkflows");
 
             if (!pr) {
               return;
