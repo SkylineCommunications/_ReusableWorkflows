@@ -19,9 +19,7 @@ across the fleet and can be evolved in a single place.
 | `Create Prerelease Workflow.yml`                           | Admin-only `/create-prerelease` command for forked NuGet PRs.                 |
 | `okf-source-sync.lock.yml`                                | Copilot-assisted OKF updates for merged source PRs, with configurable PR reuse. |
 | `okf-source-sync-review.yml`                              | Requests the original source PR author to review a generated OKF sync PR.      |
-| `Validate Agent Marketplace Plugin.yml`                   | Validate external Skyline AI plugin layout (`/plugin.json`, `/agents`, `/skills`) and security rules. |
-| `Publish Agent Marketplace Plugin.yml`                    | Open surgical plugin PRs on Skyline internal/public agent marketplaces and sync `skyline-all` pins. |
-| `Publish Agent Marketplace.yml`                           | Build multi-plugin `Skyline-AI` staging and open surgical release PRs on Skyline agent marketplaces. |
+| `Agent Marketplace Workflow.yml`                          | Unified validation, staging, `skyline-all` pinning, and surgical PR publishing for Skyline AI plugins and marketplaces. |
 
 ### OKF source sync
 
