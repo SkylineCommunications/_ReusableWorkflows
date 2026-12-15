@@ -1,0 +1,398 @@
+name: Publish Agent Marketplace
+
+permissions: {}
+
+on:
+  workflow_call:
+    inputs:
+      manifest_path:
+        description: 'Relative path to publication manifest (e.g. publication.internal.json or publication.json)'
+        required: true
+        type: string
+      external_plugins_path:
+        description: 'Optional relative path to slim skyline-all external repo tracker JSON'
+        required: false
+        type: string
+        default: ''
+      plugins:
+        description: 'Comma-separated plugin IDs or "all"'
+        required: false
+        type: string
+        default: 'all'
+      version_override:
+        description: 'Optional explicit marketplace SemVer override'
+        required: false
+        type: string
+        default: ''
+      description:
+        description: 'Optional release description for the marketplace PR body'
+        required: false
+        type: string
+        default: ''
+      dry_run:
+        description: 'Build and upload staging preview artifact without opening a marketplace PR'
+        required: false
+        type: boolean
+        default: true
+      confirm:
+        description: 'Must be "publish" (with dry_run: false) to open/update the marketplace PR'
+        required: false
+        type: string
+        default: ''
+      publisher_version:
+        description: 'npm SemVer range/tag for @skylinecommunications/agent-marketplace-publisher'
+        required: false
+        type: string
+        default: '^1.2.0'
+      oidc-client-id:
+        description: 'Optional Azure OIDC client ID override (defaults to Skyline-managed OIDC identity)'
+        required: false
+        type: string
+        default: ''
+      oidc-tenant-id:
+        description: 'Optional Azure OIDC tenant ID override'
+        required: false
+        type: string
+        default: ''
+      oidc-subscription-id:
+        description: 'Optional Azure OIDC subscription ID override'
+        required: false
+        type: string
+        default: ''
+      vault-name:
+        description: 'Azure Key Vault name holding Skyline CI/CD tokens'
+        required: false
+        type: string
+        default: 'kv-master-cicd-secrets'
+    secrets:
+      github-packages-token:
+        description: 'Optional GitHub Packages read token override when running outside Skyline OIDC'
+        required: false
+      github-token:
+        description: 'Optional GitHub repo token override when running outside Skyline OIDC'
+        required: false
+
+jobs:
+  validate_trigger:
+    name: Validate Trigger
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Validate trigger
+        uses: SkylineCommunications/_ReusableWorkflows/.github/actions/guard-trigger@main
+
+  check_oidc:
+    name: Check OIDC
+    needs: [validate_trigger]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      client-id: ${{ steps.resolve.outputs.client-id }}
+      tenant-id: ${{ steps.resolve.outputs.tenant-id }}
+      subscription-id: ${{ steps.resolve.outputs.subscription-id }}
+      use-oidc: ${{ steps.resolve.outputs.use-oidc }}
+      is-skyline-managed: ${{ steps.resolve.outputs.is-skyline-managed }}
+    steps:
+      - name: Resolve OIDC parameters
+        id: resolve
+        uses: SkylineCommunications/_ReusableWorkflows/.github/actions/resolve-oidc@main
+        with:
+          client-id: ${{ inputs.oidc-client-id }}
+          tenant-id: ${{ inputs.oidc-tenant-id }}
+          subscription-id: ${{ inputs.oidc-subscription-id }}
+          repository-owner: ${{ github.repository_owner }}
+
+  build-staging:
+    name: Build & validate marketplace staging
+    needs: [validate_trigger, check_oidc]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      SKYLINECOMMUNICATIONS_GITHUB_TOKEN: ''
+      REUSABLE_WORKFLOWS_TOKEN: ''
+    outputs:
+      target_repo: ${{ steps.build.outputs.target_repo }}
+      target_branch: ${{ steps.build.outputs.target_branch }}
+      catalog_version: ${{ steps.build.outputs.catalog_version }}
+      market: ${{ steps.build.outputs.market }}
+    steps:
+      - name: Enable Git long paths
+        shell: bash
+        run: git config --global core.longpaths true
+
+      - name: Checkout source repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: source-repo
+          persist-credentials: false
+
+      - name: Azure Login via OIDC
+        if: needs.check_oidc.outputs.use-oidc == 'true'
+        uses: azure/login@v3
+        with:
+          client-id: ${{ needs.check_oidc.outputs.client-id }}
+          tenant-id: ${{ needs.check_oidc.outputs.tenant-id }}
+          subscription-id: ${{ needs.check_oidc.outputs.subscription-id }}
+
+      - name: Load secrets from Azure Key Vault
+        uses: SkylineCommunications/_ReusableWorkflows/.github/actions/load-secrets@main
+        with:
+          vault-name: ${{ inputs.vault-name }}
+          use-oidc: ${{ needs.check_oidc.outputs.use-oidc }}
+          secret-names: |
+            skylinecommunications-github-token
+            reusable-workflows-token
+          overrides: |
+            SKYLINECOMMUNICATIONS_GITHUB_TOKEN=${{ secrets.github-packages-token }}
+            REUSABLE_WORKFLOWS_TOKEN=${{ secrets.github-token }}
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+
+      - name: Install @skylinecommunications/agent-marketplace-publisher from GitHub Packages
+        shell: bash
+        env:
+          PKG_TOKEN: ${{ env.SKYLINECOMMUNICATIONS_GITHUB_TOKEN }}
+          FALLBACK_TOKEN: ${{ env.REUSABLE_WORKFLOWS_TOKEN }}
+          PUBLISHER_VERSION: ${{ inputs.publisher_version }}
+        run: |
+          set -euo pipefail
+          NPMRC_FILE="$RUNNER_TEMP/.npmrc-skyline"
+          trap 'rm -f "$NPMRC_FILE"' EXIT
+
+          install_with_token() {
+            local tok="$1"
+            [[ -z "$tok" ]] && return 1
+            {
+              echo "@skylinecommunications:registry=https://npm.pkg.github.com"
+              echo "//npm.pkg.github.com/:_authToken=${tok}"
+            } > "$NPMRC_FILE"
+            npm install --global --userconfig "$NPMRC_FILE" --ignore-scripts --no-audit --no-fund \
+              "@skylinecommunications/agent-marketplace-publisher@${PUBLISHER_VERSION}"
+          }
+
+          if ! install_with_token "${PKG_TOKEN:-}"; then
+            install_with_token "${FALLBACK_TOKEN:-}"
+          fi
+
+      - name: Clone baseline marketplace and build staging
+        id: build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ env.REUSABLE_WORKFLOWS_TOKEN }}
+          MANIFEST_REL: ${{ inputs.manifest_path }}
+          EXT_REL: ${{ inputs.external_plugins_path }}
+          PLUGINS_INPUT: ${{ inputs.plugins }}
+          VERSION_OVERRIDE: ${{ inputs.version_override }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          MANIFEST_FILE="$GITHUB_WORKSPACE/source-repo/$MANIFEST_REL"
+          TARGET_REPO="$(jq -r '.target.repository' "$MANIFEST_FILE")"
+          TARGET_BRANCH="$(jq -r '.target.defaultBranch' "$MANIFEST_FILE")"
+          MARKET="external"
+          if [[ "$TARGET_REPO" == *-internal ]]; then
+            MARKET="internal"
+          fi
+
+          BASELINE_DIR="$RUNNER_TEMP/baseline-marketplace"
+          rm -rf "$BASELINE_DIR"
+          if gh repo clone "$TARGET_REPO" "$BASELINE_DIR" -- --depth=1 --branch "$TARGET_BRANCH" 2>/dev/null; then
+            echo "Cloned baseline marketplace $TARGET_REPO@$TARGET_BRANCH"
+          fi
+
+          STAGING_DIR="$RUNNER_TEMP/marketplace-staging"
+          args=(
+            build-marketplace
+            --manifest "$MANIFEST_FILE"
+            --source "$GITHUB_WORKSPACE/source-repo"
+            --staging "$STAGING_DIR"
+            --plugins "$PLUGINS_INPUT"
+          )
+          if [ -d "$BASELINE_DIR" ]; then
+            args+=(--baseline-marketplace "$BASELINE_DIR")
+          fi
+          if [ -n "$EXT_REL" ] && [ -f "$GITHUB_WORKSPACE/source-repo/$EXT_REL" ]; then
+            args+=(--external-plugins "$GITHUB_WORKSPACE/source-repo/$EXT_REL")
+          fi
+          if [ -n "$VERSION_OVERRIDE" ]; then
+            args+=(--version-override "$VERSION_OVERRIDE")
+          fi
+
+          skyline-publish "${args[@]}"
+
+          CATALOG_VERSION="$(jq -r '.manifestVersion' "$STAGING_DIR/provenance.json")"
+          {
+            echo "target_repo=$TARGET_REPO"
+            echo "target_branch=$TARGET_BRANCH"
+            echo "catalog_version=$CATALOG_VERSION"
+            echo "market=$MARKET"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "## Marketplace staging built ✅"
+            echo ""
+            echo "- Target: \`$TARGET_REPO@$TARGET_BRANCH\`"
+            echo "- Resolved catalog version: \`v$CATALOG_VERSION\`"
+            echo "- Plugins: \`$PLUGINS_INPUT\`"
+            echo "- Dry run: \`$DRY_RUN\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload marketplace staging artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: marketplace-staging-${{ steps.build.outputs.market }}
+          path: ${{ runner.temp }}/marketplace-staging
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
+  open-marketplace-pr:
+    name: Open or update Pull Request on target marketplace
+    needs: [check_oidc, build-staging]
+    if: inputs.dry_run == false && inputs.confirm == 'publish'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      SKYLINECOMMUNICATIONS_GITHUB_TOKEN: ''
+      REUSABLE_WORKFLOWS_TOKEN: ''
+    steps:
+      - name: Enable Git long paths
+        shell: bash
+        run: git config --global core.longpaths true
+
+      - name: Azure Login via OIDC
+        if: needs.check_oidc.outputs.use-oidc == 'true'
+        uses: azure/login@v3
+        with:
+          client-id: ${{ needs.check_oidc.outputs.client-id }}
+          tenant-id: ${{ needs.check_oidc.outputs.tenant-id }}
+          subscription-id: ${{ needs.check_oidc.outputs.subscription-id }}
+
+      - name: Load secrets from Azure Key Vault
+        uses: SkylineCommunications/_ReusableWorkflows/.github/actions/load-secrets@main
+        with:
+          vault-name: ${{ inputs.vault-name }}
+          use-oidc: ${{ needs.check_oidc.outputs.use-oidc }}
+          secret-names: |
+            skylinecommunications-github-token
+            reusable-workflows-token
+          overrides: |
+            SKYLINECOMMUNICATIONS_GITHUB_TOKEN=${{ secrets.github-packages-token }}
+            REUSABLE_WORKFLOWS_TOKEN=${{ secrets.github-token }}
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+
+      - name: Install @skylinecommunications/agent-marketplace-publisher from GitHub Packages
+        shell: bash
+        env:
+          PKG_TOKEN: ${{ env.SKYLINECOMMUNICATIONS_GITHUB_TOKEN }}
+          FALLBACK_TOKEN: ${{ env.REUSABLE_WORKFLOWS_TOKEN }}
+          PUBLISHER_VERSION: ${{ inputs.publisher_version }}
+        run: |
+          set -euo pipefail
+          NPMRC_FILE="$RUNNER_TEMP/.npmrc-skyline"
+          trap 'rm -f "$NPMRC_FILE"' EXIT
+
+          install_with_token() {
+            local tok="$1"
+            [[ -z "$tok" ]] && return 1
+            {
+              echo "@skylinecommunications:registry=https://npm.pkg.github.com"
+              echo "//npm.pkg.github.com/:_authToken=${tok}"
+            } > "$NPMRC_FILE"
+            npm install --global --userconfig "$NPMRC_FILE" --ignore-scripts --no-audit --no-fund \
+              "@skylinecommunications/agent-marketplace-publisher@${PUBLISHER_VERSION}"
+          }
+
+          if ! install_with_token "${PKG_TOKEN:-}"; then
+            install_with_token "${FALLBACK_TOKEN:-}"
+          fi
+
+      - name: Download staging artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: marketplace-staging-${{ needs.build-staging.outputs.market }}
+          path: ${{ runner.temp }}/marketplace-staging
+
+      - name: Clone target marketplace, apply surgical update, and open/update PR
+        shell: bash
+        env:
+          GH_TOKEN: ${{ env.REUSABLE_WORKFLOWS_TOKEN }}
+          TARGET_REPO: ${{ needs.build-staging.outputs.target_repo }}
+          TARGET_BRANCH: ${{ needs.build-staging.outputs.target_branch }}
+          MARKET: ${{ needs.build-staging.outputs.market }}
+          PLUGINS_INPUT: ${{ inputs.plugins }}
+          VERSION_OVERRIDE: ${{ inputs.version_override }}
+          DESCRIPTION_NOTES: ${{ inputs.description }}
+          SOURCE_REPO: ${{ github.repository }}
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "::error title=Missing PR token::reusable-workflows-token was not loaded from Key Vault."
+            exit 1
+          fi
+
+          SLUG="$(printf '%s' "$PLUGINS_INPUT" | tr ',' '-' | tr -cd 'a-zA-Z0-9_-' | cut -c1-48)"
+          BRANCH="publish/skyline-ai-${SLUG:-all}"
+
+          gh auth setup-git
+          gh repo clone "$TARGET_REPO" "$GITHUB_WORKSPACE/marketplace" -- --depth=1 --branch "$TARGET_BRANCH"
+
+          cd "$GITHUB_WORKSPACE/marketplace"
+          git checkout -B "$BRANCH" "origin/$TARGET_BRANCH"
+
+          args=(
+            update-marketplace
+            --marketplace-dir "$GITHUB_WORKSPACE/marketplace"
+            --package-dir "$RUNNER_TEMP/marketplace-staging"
+            --market "$MARKET"
+            --plugins "$PLUGINS_INPUT"
+            --allow-internal-product-names
+          )
+          if [ -n "$VERSION_OVERRIDE" ]; then
+            args+=(--version-override "$VERSION_OVERRIDE")
+          fi
+
+          skyline-publish "${args[@]}"
+
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No marketplace changes to publish for '$PLUGINS_INPUT'."
+            exit 0
+          fi
+
+          FINAL_VER="$(jq -r '.manifestVersion' provenance.json)"
+          PR_TITLE="Release Skyline-AI plugins ($PLUGINS_INPUT) — catalog v${FINAL_VER}"
+          PR_BODY="Automated marketplace release PR from \`$SOURCE_REPO@$SOURCE_SHA\` (\`plugins: $PLUGINS_INPUT\`)."
+          if [ -n "$DESCRIPTION_NOTES" ]; then
+            PR_BODY="${PR_BODY}"$'\n\n'"### Notes"$'\n'"${DESCRIPTION_NOTES}"
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "$PR_TITLE"
+          git push --force origin "$BRANCH"
+
+          EXISTING_PR="$(gh pr list --repo "$TARGET_REPO" --head "$BRANCH" --base "$TARGET_BRANCH" --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$EXISTING_PR" ]; then
+            gh pr edit "$EXISTING_PR" --repo "$TARGET_REPO" --title "$PR_TITLE" --body "$PR_BODY"
+            echo "Updated existing PR #$EXISTING_PR on $TARGET_REPO"
+          else
+            gh pr create --repo "$TARGET_REPO" --head "$BRANCH" --base "$TARGET_BRANCH" --title "$PR_TITLE" --body "$PR_BODY"
+          fi

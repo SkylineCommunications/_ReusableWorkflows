@@ -1,0 +1,182 @@
+name: Validate Agent Marketplace Plugin
+
+permissions: {}
+
+on:
+  workflow_call:
+    inputs:
+      marketplaces:
+        description: 'Target marketplace rules to validate against: "internal", "external", or "both"'
+        required: false
+        type: string
+        default: 'internal'
+      publisher_version:
+        description: 'npm SemVer range/tag for @skylinecommunications/agent-marketplace-publisher'
+        required: false
+        type: string
+        default: '^1.2.0'
+      oidc-client-id:
+        description: 'Optional Azure OIDC client ID override (defaults to Skyline-managed OIDC identity)'
+        required: false
+        type: string
+        default: ''
+      oidc-tenant-id:
+        description: 'Optional Azure OIDC tenant ID override'
+        required: false
+        type: string
+        default: ''
+      oidc-subscription-id:
+        description: 'Optional Azure OIDC subscription ID override'
+        required: false
+        type: string
+        default: ''
+      vault-name:
+        description: 'Azure Key Vault name holding Skyline CI/CD tokens'
+        required: false
+        type: string
+        default: 'kv-master-cicd-secrets'
+    secrets:
+      github-packages-token:
+        description: 'Optional GitHub Packages read token override when running outside Skyline OIDC'
+        required: false
+      github-token:
+        description: 'Optional GitHub repo token override when running outside Skyline OIDC'
+        required: false
+
+jobs:
+  validate_trigger:
+    name: Validate Trigger
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Validate trigger
+        uses: SkylineCommunications/_ReusableWorkflows/.github/actions/guard-trigger@main
+
+  check_oidc:
+    name: Check OIDC
+    needs: [validate_trigger]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      client-id: ${{ steps.resolve.outputs.client-id }}
+      tenant-id: ${{ steps.resolve.outputs.tenant-id }}
+      subscription-id: ${{ steps.resolve.outputs.subscription-id }}
+      use-oidc: ${{ steps.resolve.outputs.use-oidc }}
+      is-skyline-managed: ${{ steps.resolve.outputs.is-skyline-managed }}
+    steps:
+      - name: Resolve OIDC parameters
+        id: resolve
+        uses: SkylineCommunications/_ReusableWorkflows/.github/actions/resolve-oidc@main
+        with:
+          client-id: ${{ inputs.oidc-client-id }}
+          tenant-id: ${{ inputs.oidc-tenant-id }}
+          subscription-id: ${{ inputs.oidc-subscription-id }}
+          repository-owner: ${{ github.repository_owner }}
+          is-fork: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork && 'true' || 'false' }}
+
+  validate-plugin:
+    name: Validate external plugin structure, packages & security
+    needs: [validate_trigger, check_oidc]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      SKYLINECOMMUNICATIONS_GITHUB_TOKEN: ''
+      REUSABLE_WORKFLOWS_TOKEN: ''
+    steps:
+      - name: Enable Git long paths
+        shell: bash
+        run: git config --global core.longpaths true
+
+      - name: Checkout caller plugin repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: external-plugin
+          persist-credentials: false
+
+      - name: Azure Login via OIDC
+        if: needs.check_oidc.outputs.use-oidc == 'true'
+        uses: azure/login@v3
+        with:
+          client-id: ${{ needs.check_oidc.outputs.client-id }}
+          tenant-id: ${{ needs.check_oidc.outputs.tenant-id }}
+          subscription-id: ${{ needs.check_oidc.outputs.subscription-id }}
+
+      - name: Load secrets from Azure Key Vault
+        uses: SkylineCommunications/_ReusableWorkflows/.github/actions/load-secrets@main
+        with:
+          vault-name: ${{ inputs.vault-name }}
+          use-oidc: ${{ needs.check_oidc.outputs.use-oidc }}
+          secret-names: |
+            skylinecommunications-github-token
+            reusable-workflows-token
+          overrides: |
+            SKYLINECOMMUNICATIONS_GITHUB_TOKEN=${{ secrets.github-packages-token }}
+            REUSABLE_WORKFLOWS_TOKEN=${{ secrets.github-token }}
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+
+      - name: Install @skylinecommunications/agent-marketplace-publisher from GitHub Packages
+        shell: bash
+        env:
+          PKG_TOKEN: ${{ env.SKYLINECOMMUNICATIONS_GITHUB_TOKEN }}
+          FALLBACK_TOKEN: ${{ env.REUSABLE_WORKFLOWS_TOKEN }}
+          PUBLISHER_VERSION: ${{ inputs.publisher_version }}
+        run: |
+          set -euo pipefail
+          NPMRC_FILE="$RUNNER_TEMP/.npmrc-skyline"
+          trap 'rm -f "$NPMRC_FILE"' EXIT
+
+          install_with_token() {
+            local tok="$1"
+            [[ -z "$tok" ]] && return 1
+            {
+              echo "@skylinecommunications:registry=https://npm.pkg.github.com"
+              echo "//npm.pkg.github.com/:_authToken=${tok}"
+            } > "$NPMRC_FILE"
+            npm install --global --userconfig "$NPMRC_FILE" --ignore-scripts --no-audit --no-fund \
+              "@skylinecommunications/agent-marketplace-publisher@${PUBLISHER_VERSION}"
+          }
+
+          if ! install_with_token "${PKG_TOKEN:-}"; then
+            if ! install_with_token "${FALLBACK_TOKEN:-}"; then
+              echo "::error title=Publisher install failed::Could not install @skylinecommunications/agent-marketplace-publisher@${PUBLISHER_VERSION} from GitHub Packages."
+              exit 1
+            fi
+          fi
+
+          skyline-publish --version
+
+      - name: Validate plugin.json, root /agents & /skills, client packages, and security gates
+        shell: bash
+        env:
+          MARKETPLACES: ${{ inputs.marketplaces }}
+          GH_TOKEN: ${{ env.REUSABLE_WORKFLOWS_TOKEN }}
+        run: |
+          set -euo pipefail
+          case "$MARKETPLACES" in
+            internal|external|both) ;;
+            *)
+              echo "::error::Invalid marketplaces '$MARKETPLACES'. Expected 'internal', 'external', or 'both'."
+              exit 1
+              ;;
+          esac
+
+          if [ ! -f "external-plugin/plugin.json" ]; then
+            echo "::error::Missing required root plugin.json in caller repository."
+            exit 1
+          fi
+
+          echo "Root /agents directory: $([ -d external-plugin/agents ] && echo present || echo 'absent (0 agents)')"
+          echo "Root /skills directory: $([ -d external-plugin/skills ] && echo present || echo 'absent (0 skills)')"
+
+          skyline-publish validate \
+            --plugin-source "$GITHUB_WORKSPACE/external-plugin" \
+            --market "$MARKETPLACES"
