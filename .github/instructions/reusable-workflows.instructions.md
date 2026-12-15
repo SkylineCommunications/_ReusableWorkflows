@@ -122,6 +122,7 @@ Do not duplicate this migration logic in other workflows; extend the existing mi
 - Interpolating `${{ inputs.* }}` or `${{ github.* }}` inside `.ps1` / `.sh` scripts invoked by composite actions.
 - Passing secrets through `with:`.
 - Echoing secrets to stdout.
+- Hand-editing a compiled agentic workflow (`*.lock.yml`), including bumping its `github/gh-aw-actions/*` or other action pins. The pins and generated steps are version-locked to the gh-aw compiler recorded in the lock; edit the Markdown source and run `gh aw compile --strict` with that version, or `gh aw upgrade`. `Test agentic workflows.yml` fails on any drift.
 
 ## Org-level Copilot agent
 
