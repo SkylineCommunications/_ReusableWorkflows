@@ -15,7 +15,7 @@ against real consumer repositories before they reach the fleet.
 
 ```mermaid
 flowchart TD
-    PR[PR in _ReusableWorkflows] -->|on: pull_request| Gate["Downstream Gate.yml<br/>posts commit status 'downstream-tests'<br/>pending (workflows/actions touched) or success (n/a)"]
+    PR[PR in _ReusableWorkflows] -->|on: pull_request| Gate["Downstream Gate.yml<br/>posts commit status 'downstream-tests'<br/>pending (mapped consumers affected) or success (n/a)"]
     PR -->|maintainer comments /test| TD["Test Downstream.yml (runs from main)"]
       MAIN["manual workflow_dispatch on main"] -->|test-all, no source PR| TD
       PR -->|maintainer comments /prepare-test| MANUAL["Create/update per-PR tag<br/>test-pr-&lt;number&gt;<br/>with self-consistent action refs"]
@@ -238,8 +238,12 @@ the supported battery.
 ## Running and interpreting the battery
 
 1. Open a PR. The gate sets `downstream-tests` to *pending* if reusable
-   workflows or composite actions are touched (composite-action-only changes
-   are mapped to their consuming workflows automatically).
+   workflows or composite actions are touched that a mapped repository
+   depends on (composite-action-only changes are mapped to their consuming
+   workflows automatically). If nothing mapped is affected (for example an
+   agentic workflow with no receiver), the gate sets it to *success* right
+   away, and again after every push, so no `/test` is needed to merge. If the
+   mapping cannot be computed, the status stays *pending*.
 2. A user with write access comments `/test` (affected repos only) or
    `/test-all` (every mapped repo). For a fork, the maintainer must first review
    the exact head and append its full SHA to the command. This is privileged
