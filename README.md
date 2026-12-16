@@ -47,6 +47,7 @@ jobs:
     permissions:
       actions: read
       contents: write
+      id-token: write
       issues: write
       pull-requests: write
       copilot-requests: write
@@ -59,7 +60,10 @@ jobs:
 
 The caller supplies `find-pr.outputs.number` after verifying the merged PR
 associated with the `main` push; do not infer it from the merge actor. Grant
-Copilot access to the caller's Actions token. The generated workflow admits
+Copilot access to the caller's Actions token. Grant every permission in the
+example: a caller that grants fewer than the compiled jobs request fails at
+startup. `id-token: write` lets gh-aw request a short-lived OIDC token; it
+grants no repository access. The generated workflow admits
 actors with repository write, maintain, or admin access; other actors,
 including automation identities without those permissions, are not guaranteed
 to start the agent. The generated workflow uses
@@ -68,9 +72,11 @@ front-matter parser dependency, and requires the caller to allow Actions to
 create pull requests. PRs created with `GITHUB_TOKEN` do not normally trigger
 other workflows. It requests review from the merged PR's eligible author;
 it never assigns users. Its compiled lock file is regenerated with
-`gh aw compile okf-source-sync --strict` using gh-aw v1.2.2. Do not edit the
-lock or its action pins by hand; `Test agentic workflows.yml` recompiles it on
-every PR and previews it end to end (see [TESTING.md](TESTING.md#agentic-workflows)).
+`gh aw compile okf-source-sync --strict` using the gh-aw version recorded as
+`compiler_version` in its first line. Do not edit the lock or its action pins
+by hand; `Upgrade agentic workflows.yml` proposes upgrades weekly, and
+`Test agentic workflows.yml` recompiles the lock on every PR and previews it
+end to end (see [TESTING.md](TESTING.md#agentic-workflows)).
 
 ### OKF source-sync reviewer follow-up
 
@@ -113,6 +119,8 @@ the legacy wrappers.
 | `Downstream Gate.yml`                                     | Repo-local: sets the `downstream-tests` commit status on every PR — *pending* when reusable workflows or composite actions are touched, *success (n/a)* otherwise. |
 | `Wrapper Migration Workflow.yml`                          | Opens a PR migrating callers off the deprecated redirecting wrappers. Called automatically by those wrappers; can also be dispatched standalone. |
 | `Update managed dependency versions.yml`                  | Checks listed stable AppPackageInstaller and DataMiner SDK releases every Monday and creates or updates one review PR. Manual dispatch defaults to dry-run mode but can opt into PR creation from the default branch. |
+| `Upgrade agentic workflows.yml`                           | Upgrades compiled agentic workflows to the latest stable gh-aw release and refreshes changed composite action pins every Monday, in one review PR. Manual dispatch defaults to dry-run mode. See [TESTING.md](TESTING.md#upgrading-agentic-workflows). |
+| `Test agentic workflows.yml`                              | Repo-local: recompiles agentic workflows with their recorded gh-aw version and previews the OKF source sync on PRs. |
 
 ## Using master workflows
 
