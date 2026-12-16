@@ -378,9 +378,8 @@ agentic Markdown source, a compiled `*.lock.yml`,
   (checksum-verified), runs `gh aw compile --strict`, and fails on any
   difference. The `github/gh-aw-actions/*` pins and the generated steps are
   version-locked to the compiler, so never edit a lock or its pins by hand.
-  Dependabot excludes `*.lock.yml`; move to a newer compiler with
-  `gh aw upgrade` and commit the regenerated locks and `.github/aw/`
-  together.
+  Dependabot excludes `*.lock.yml`; upgrades come from
+  `Upgrade agentic workflows.yml` (see below).
 - **OKF preview** calls the PR's `okf-source-sync.lock.yml` with
   `preview: true` against merged fixture PR #219. Safe outputs are staged,
   so nothing is published, but the agent and threat detection run end to end
@@ -394,6 +393,32 @@ agentic Markdown source, a compiled `*.lock.yml`,
 To reproduce the freshness check locally, install the recorded compiler
 (`gh extension install github/gh-aw --pin <compiler_version>`), run
 `gh aw compile --strict`, and check that `git status` is clean.
+
+### Upgrading agentic workflows
+
+`Upgrade agentic workflows.yml` runs every Monday and maintains one PR from
+`automation/upgrade-agentic-workflows`. Its script
+(`.github/scripts/upgrade_agentic_workflows.py`):
+
+1. Selects the latest *stable* gh-aw release, never older than the recorded
+   `compiler_version`, and downloads it (checksum-verified).
+2. Runs `gh aw upgrade --no-skill --no-mcp` for codemods, action pins,
+   engine and container versions. Optional authoring files the upgrade
+   creates (for example `.github/agents/agentic-workflows.md`) are discarded
+   before the final compile, because the compiler records them in the lock.
+3. Recompiles with `--force-refresh-action-pins` only when a pinned
+   `.github/actions/<name>` folder differs between its pinned commit and
+   `main`. This publishes merged composite changes to the compiled workflow
+   without a PR for every unrelated `main` commit.
+4. Fails closed if files outside the agentic paths change, a stale pin is not
+   refreshed, or a second compile differs.
+
+The PR is created with `reusable-workflows-token`, so the checks above run on
+it, including the OKF preview of the new runtime. Review compiler release
+notes and changed defaults before merging. Manual dispatch defaults to a dry
+run; set `dry-run` to `false` from `main` to create or update the PR. To
+upgrade by hand instead, run the script from a clean checkout:
+`python .github/scripts/upgrade_agentic_workflows.py --repository SkylineCommunications/_ReusableWorkflows`.
 
 ## Known limitations
 

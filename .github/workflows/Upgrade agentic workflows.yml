@@ -1,0 +1,162 @@
+name: Upgrade agentic workflows
+
+# Replaces Dependabot for compiled GitHub Agentic Workflows (*.lock.yml), whose
+# pins are version-locked to the gh-aw compiler. Weekly, it upgrades them to the
+# latest stable gh-aw release with `gh aw upgrade`, refreshes this repository's
+# composite action pins when those actions changed, and maintains one review PR.
+# The PR is created with a user token so that `Test agentic workflows.yml`
+# recompiles the result and previews the OKF source sync before merge.
+
+on:
+  schedule:
+    - cron: '30 6 * * 1'
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Preview the upgrade without creating or updating a pull request.
+        required: false
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: upgrade-agentic-workflows
+  cancel-in-progress: false
+
+jobs:
+  validate_trigger:
+    name: Validate Trigger
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Validate trigger
+        uses: SkylineCommunications/_ReusableWorkflows/.github/actions/guard-trigger@main
+
+  dry_run:
+    name: Upgrade agentic workflows (dry run)
+    if: github.event_name == 'workflow_dispatch' && inputs.dry-run == true
+    needs: [validate_trigger]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # Pinned composite action commits must be available for comparison.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Upgrade compiled agentic workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 .github/scripts/upgrade_agentic_workflows.py
+          --github-output "$GITHUB_OUTPUT"
+          --step-summary "$GITHUB_STEP_SUMMARY"
+        shell: bash
+
+      - name: Show proposed changes
+        run: |
+          git --no-pager diff --check
+          git --no-pager diff --stat
+          git --no-pager diff -- .github/aw .github/workflows/*.md .github/dependabot.yml
+        shell: bash
+
+  update:
+    name: Upgrade agentic workflows
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.dry-run == false)
+    needs: [validate_trigger]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      REUSABLE_WORKFLOWS_TOKEN: ''
+    steps:
+      - name: Require default branch for write mode
+        if: github.event_name == 'workflow_dispatch' && github.ref_name != github.event.repository.default_branch
+        run: |
+          echo "::error title=Untrusted dispatch ref::Non-dry-run dispatches must run from the repository default branch."
+          exit 1
+        shell: bash
+
+      - name: Checkout default branch
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Upgrade compiled agentic workflows
+        id: upgrade
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 .github/scripts/upgrade_agentic_workflows.py
+          --github-output "$GITHUB_OUTPUT"
+          --step-summary "$GITHUB_STEP_SUMMARY"
+          --pr-body "$RUNNER_TEMP/agentic-workflow-upgrade-pr.md"
+        shell: bash
+
+      - name: Resolve OIDC parameters
+        if: steps.upgrade.outputs.changed == 'true'
+        id: oidc
+        uses: SkylineCommunications/_ReusableWorkflows/.github/actions/resolve-oidc@main
+        with:
+          repository-owner: ${{ github.repository_owner }}
+
+      - name: Require OIDC
+        if: steps.upgrade.outputs.changed == 'true' && steps.oidc.outputs.use-oidc != 'true'
+        run: |
+          echo "::error title=OIDC unavailable::An agentic workflow upgrade is available, but Skyline OIDC could not be resolved."
+          exit 1
+        shell: bash
+
+      - name: Azure Login
+        if: steps.upgrade.outputs.changed == 'true' && steps.oidc.outputs.use-oidc == 'true'
+        uses: azure/login@v3
+        with:
+          client-id: ${{ steps.oidc.outputs.client-id }}
+          tenant-id: ${{ steps.oidc.outputs.tenant-id }}
+          subscription-id: ${{ steps.oidc.outputs.subscription-id }}
+
+      - name: Load pull request token
+        if: steps.upgrade.outputs.changed == 'true' && steps.oidc.outputs.use-oidc == 'true'
+        uses: SkylineCommunications/_ReusableWorkflows/.github/actions/load-secrets@main
+        with:
+          use-oidc: 'true'
+          secret-names: reusable-workflows-token
+
+      - name: Require pull request token
+        if: steps.upgrade.outputs.changed == 'true'
+        env:
+          PR_TOKEN: ${{ env.REUSABLE_WORKFLOWS_TOKEN }}
+        run: |
+          if [[ -z "$PR_TOKEN" ]]; then
+            echo "::error title=PR token unavailable::An agentic workflow upgrade is available, but reusable-workflows-token could not be loaded."
+            exit 1
+          fi
+        shell: bash
+
+      # A PR created with GITHUB_TOKEN would not trigger `Test agentic workflows.yml`.
+      - name: Create or update pull request
+        if: steps.upgrade.outputs.changed == 'true'
+        uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8
+        with:
+          token: ${{ env.REUSABLE_WORKFLOWS_TOKEN }}
+          base: ${{ github.event.repository.default_branch }}
+          branch: automation/upgrade-agentic-workflows
+          delete-branch: true
+          add-paths: |
+            .github/workflows/*.md
+            .github/workflows/*.lock.yml
+            .github/aw
+            .github/dependabot.yml
+          commit-message: 'chore: upgrade agentic workflows to gh-aw ${{ steps.upgrade.outputs.target_version }}'
+          title: 'chore: upgrade agentic workflows to gh-aw ${{ steps.upgrade.outputs.target_version }}'
+          body-path: ${{ runner.temp }}/agentic-workflow-upgrade-pr.md
