@@ -157,6 +157,16 @@ jobs:
     secrets: inherit
 ```
 
+### SonarCloud analysis
+
+Setting `sonarcloud-project-name` (`sonarCloudProjectName` for Connector Master)
+turns on SonarCloud analysis. Repositories owned by a
+[Skyline-managed organization](.github/actions/is-skyline-managed-org/managed-orgs.txt)
+always skip it, even when the input is set, and don't load the `sonar-token`
+Key Vault secret. If the input is still set in those repositories, the run
+shows a warning that it can be removed. Master Workflow also skips the
+analysis for Dependabot runs and fork pull requests.
+
 ### Publishing NuGet packages to Azure Artifacts
 
 For a release tag, set `nuget-push-source` to the HTTPS URL from Azure Artifacts'

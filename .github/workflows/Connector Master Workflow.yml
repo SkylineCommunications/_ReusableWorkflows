@@ -163,10 +163,19 @@ jobs:
       pull-requests: write
     outputs:
       quality: ${{ steps.quality-step.outputs.results }}
+    env:
+      # Single switch for every SonarCloud step. Skyline-managed organizations no longer
+      # use SonarCloud, so analysis is skipped there even when a project name is provided.
+      RUN_SONARCLOUD: ${{ inputs.sonarCloudProjectName != '' && needs.check_oidc.outputs.is-skyline-managed != 'true' }}
     steps:
       - name: Enable long paths
         shell: pwsh
         run: git config --global core.longpaths true
+
+      - name: Warn about obsolete SonarCloud input
+        if: needs.check_oidc.outputs.is-skyline-managed == 'true' && inputs.sonarCloudProjectName != ''
+        shell: bash
+        run: echo "::warning title=SonarCloud analysis skipped::SonarCloud analysis is skipped for repositories in Skyline-managed organizations. The input 'sonarCloudProjectName' can be safely removed from the calling workflow."
 
       - parallel:
           - name: Azure Login
@@ -191,7 +200,7 @@ jobs:
           use-oidc: ${{ needs.check_oidc.outputs.use-oidc }}
           secret-names: |
             azure-token
-            sonar-token
+            ${{ needs.check_oidc.outputs.is-skyline-managed != 'true' && 'sonar-token' || '' }}
             dataminer-token
           overrides: |
             AZURE_TOKEN=${{ secrets.azureToken }}
@@ -199,6 +208,7 @@ jobs:
             DATAMINER_TOKEN=${{ secrets.api-key }}
 
       - name: Set up JDK 17
+        if: env.RUN_SONARCLOUD == 'true'
         uses: actions/setup-java@v6
         with:
           java-version: 17
@@ -243,13 +253,15 @@ jobs:
       - name: Install .NET Tools
         shell: pwsh
         run: |
-          dotnet tool install -g dotnet-sonarscanner
+          if ($env:RUN_SONARCLOUD -eq 'true') {
+            dotnet tool install -g dotnet-sonarscanner
+          }
           dotnet tool install -g Skyline.DataMiner.CICD.Tools.Validator --version 3.*
           dotnet tool install -g Skyline.DataMiner.CICD.Tools.Sbom --version 1.*
 
       - name: Prepare SonarCloud Variables
         id: prepSonarCloudVar
-        if: inputs.sonarCloudProjectName != ''
+        if: env.RUN_SONARCLOUD == 'true'
         run: |
           import os
           env_file = os.getenv('GITHUB_ENV')
@@ -259,7 +271,7 @@ jobs:
 
       - name: Get SonarCloud Status
         id: get-sonarcloud-status
-        if: inputs.sonarCloudProjectName != ''
+        if: env.RUN_SONARCLOUD == 'true'
         uses: SkylineCommunications/_ReusableWorkflows/.github/actions/sonarcloud-status@main
         with:
           project-key: ${{ inputs.sonarCloudProjectName }}
@@ -268,7 +280,7 @@ jobs:
           repository: ${{ github.repository }}
 
       - name: Trigger Initial Analysis
-        if: steps.get-sonarcloud-status.outputs.needs-initial-analysis == 'true'
+        if: env.RUN_SONARCLOUD == 'true' && steps.get-sonarcloud-status.outputs.needs-initial-analysis == 'true'
         shell: pwsh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}  # Needed to get PR information, if any
@@ -287,7 +299,7 @@ jobs:
         continue-on-error: true
 
       - name: Start Analysis
-        if: inputs.sonarCloudProjectName != ''
+        if: env.RUN_SONARCLOUD == 'true'
         shell: pwsh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}  # Needed to get PR information, if any
@@ -315,7 +327,7 @@ jobs:
         continue-on-error: true
 
       - name: Stop Analysis
-        if: inputs.sonarCloudProjectName != ''
+        if: env.RUN_SONARCLOUD == 'true'
         shell: pwsh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}  # Needed to get PR information, if any
@@ -325,7 +337,7 @@ jobs:
 
       - name: SonarCloud Quality Gate check
         id: sonarcloud-quality-gate-check
-        if: inputs.sonarCloudProjectName != ''
+        if: env.RUN_SONARCLOUD == 'true'
         uses: sonarsource/sonarqube-quality-gate-action@7a5fffe8e523c40e0c740b6bc2712ab503e52efa
         with:
           scanMetadataReportFile: .sonarqube/out/.sonar/report-task.txt
@@ -334,7 +346,7 @@ jobs:
         timeout-minutes: 5
 
       - name: Upload Sonar report-task.txt artifact
-        if: inputs.sonarCloudProjectName != ''
+        if: env.RUN_SONARCLOUD == 'true'
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
@@ -761,8 +773,8 @@ jobs:
         uses: SkylineCommunications/_ReusableWorkflows/.github/actions/quality-gate-summary@main
         with:
           unit-tests-outcome: ${{ steps.unit-tests.outcome }}
-          sonar-outcome: ${{ inputs.sonarCloudProjectName != '' && steps.sonarcloud-quality-gate-check.outcome || '' }}
-          sonar-status: ${{ inputs.sonarCloudProjectName != '' && steps.sonarcloud-quality-gate-check.outputs.quality-gate-status || '' }}
+          sonar-outcome: ${{ env.RUN_SONARCLOUD == 'true' && steps.sonarcloud-quality-gate-check.outcome || '' }}
+          sonar-status: ${{ env.RUN_SONARCLOUD == 'true' && steps.sonarcloud-quality-gate-check.outputs.quality-gate-status || '' }}
           validator-outcome: ${{ steps.validator-quality-gate.outcome }}
           validator-state-file: ${{ github.workspace }}/validator-gate-state.json
           major-change-checker-outcome: ${{ steps.mcc-quality-gate.outcome }}
