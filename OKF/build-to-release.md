@@ -39,4 +39,4 @@ On branch events other than PRs, a separate job can generate and push Catalog me
 
 ## Other publishing paths
 
-[Playwright ACR](workflows/playwright-acr.md) pushes an image when invoked; it has no built-in tag gate. [Create Prerelease](workflows/create-prerelease.md) creates a tag and leaves the build, destination and publishing permissions to the consumer's release workflow. Do not infer either behavior from Master's release rules.
+[Playwright ACR](workflows/playwright-acr.md) pushes an image when invoked; it has no built-in tag gate. [Create Prerelease](workflows/create-prerelease.md) creates a tag and leaves the build, destination and publishing permissions to the consumer's release workflow. Do not infer either behavior from Master's release rules. [Create Release](workflows/create-release.md) only records a GitHub release for an existing stable tag; it builds and publishes nothing.
