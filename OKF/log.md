@@ -3,6 +3,7 @@
 ## 2026-12-16
 
 - **Update:** Source-sync for merged PR #229 (`b100e83`): added the repository-only [Test agentic workflows](workflow-map.md#repository-only-workflows) check and the rule against hand-editing compiled agentic locks to the workflow map; refreshed source references for the calling guide and identity concepts. Content remains draft and unreviewed.
+- **Update:** Source-sync for merged PR #231 (`d2e5e1d`): added the repository-only [Upgrade agentic workflows](workflow-map.md#repository-only-workflows) maintenance workflow to the workflow map and the guard-trigger caller list; added the `id-token: write` scope now requested by the compiled OKF source-sync jobs; refreshed source pins for the calling, identity and workflow concepts. Content remains draft and unreviewed.
 
 ## 2026-12-07
 
