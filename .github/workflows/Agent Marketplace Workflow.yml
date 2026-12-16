@@ -82,7 +82,7 @@ jobs:
         uses: SkylineCommunications/_ReusableWorkflows/.github/actions/resolve-oidc@main
         with:
           repository-owner: ${{ github.repository_owner }}
-          is-fork: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork && 'true' || 'false' }}
+          is-fork: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'true' || 'false' }}
 
   build_and_validate:
     name: Validate & stage marketplace packages
