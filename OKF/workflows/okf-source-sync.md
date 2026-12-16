@@ -8,7 +8,7 @@ resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/main/
 generated: {by: "process:github-copilot", at: "2026-12-04T14:08:38Z"}
 sources:
   - id: workflow
-    resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/52d9e25b01f572c3cb627858d15024050d535852/.github/workflows/okf-source-sync.lock.yml
+    resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/d2e5e1d9437ce9838c553653140c5f8f692d6feb/.github/workflows/okf-source-sync.lock.yml
   - id: authoring-source
     resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/52d9e25b01f572c3cb627858d15024050d535852/.github/workflows/okf-source-sync.md
 ---
@@ -24,4 +24,4 @@ A consumer supplies a verified PR merged into its own `main`. The preparation jo
 - **Inputs:** Required positive number `source-pr`; optional string `pr-mode` (`per-pr` by default, or `single` to reuse an open update PR); optional boolean `preview` (defaults to `true`). The compiled interface also exposes optional string `aw_context` (default empty), reserved for the agentic workflow runtime.
 - **Secrets:** None required by name. The lock declares optional runtime overrides `GH_AW_CI_TRIGGER_TOKEN`, `GH_AW_GITHUB_MCP_SERVER_TOKEN`, `GH_AW_GITHUB_TOKEN`, `GH_AW_DEFAULT_OTLP_ENDPOINT` and `GH_AW_DEFAULT_OTLP_HEADERS`. `GITHUB_TOKEN` is the normal job token.
 - **Outputs:** `created_pr_number` and `created_pr_url` describe a created PR; `push_commit_sha` and `push_commit_url` describe an update pushed to an existing one. Do not expect publication outputs on a preview or no-change run.
-- **Permissions:** The lock starts with `permissions: {}`. Across its jobs it requests `actions: read`, `contents: write`, `pull-requests: write`, `issues: write` and `copilot-requests: write`. The agent itself has `contents: read`, `pull-requests: read` and `copilot-requests: write`; publication belongs to a separate job. `preview` is not a reduced-permission interface.
+- **Permissions:** The lock starts with `permissions: {}`. Across its jobs it requests `actions: read`, `contents: write`, `id-token: write`, `pull-requests: write`, `issues: write` and `copilot-requests: write`. The agent itself has `contents: read`, `pull-requests: read` and `copilot-requests: write`; publication belongs to a separate job. `preview` is not a reduced-permission interface.
