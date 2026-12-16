@@ -45,6 +45,7 @@ jobs:
 - Pass declared inputs under `with` with their declared types. Pass named secrets under `secrets`, or use `secrets: inherit` for a supported same-organization/enterprise caller where appropriate. Each hop in a chain must pass secrets to the next. Do not put secret values in inputs or examples.
 - Grant the token scopes the called jobs declare, rather than copying the legacy wrappers' `write-all`. A nested workflow cannot elevate the caller's permissions. See [identity and permissions](identity-and-permissions.md) and GitHub's [reusable workflow reference](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows).
 - This example does **not** select tag pushes. To release, configure the consumer's matching tag trigger and the intended publish destination. See [build to release](build-to-release.md) before enabling a publishing path.
+- To create only the GitHub release record for a stable tag, call [Create Release](workflows/create-release.md) from a tag-triggered job with `contents: write`. It does not build or publish packages.
 - Read declared return values from a dependent job, for example `needs.metadata.outputs.catalog-links` after a job named `metadata` calls [Update Catalog Details](workflows/catalog-details.md). An internal job output, an uploaded artifact and a `workflow_call` output are different interfaces.
 
 ## Compatibility inputs

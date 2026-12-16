@@ -8,7 +8,7 @@ description: Use this bundle to select a workflow for a consumer repository or t
 
 ## Find an answer
 
-- [Workflow catalog](workflows/index.md) - All 11 workflows with `on.workflow_call`, grouped by purpose and lifecycle. Start here for an input, output or permission.
+- [Workflow catalog](workflows/index.md) - All 12 workflows with `on.workflow_call`, grouped by purpose and lifecycle. Start here for an input, output or permission.
 - [Composite action catalog](actions/index.md) - All 28 repository-owned composite actions, with step inputs, outputs, effects and direct callers.
 - [Calling a reusable workflow](calling-workflows.md) - A consumer job with the declared solution selector, permissions and secret mapping.
 - [Workflow relationships](workflow-map.md) - Which workflows call one another, which hand off through events, and which are repository-only.
