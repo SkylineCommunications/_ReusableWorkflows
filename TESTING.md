@@ -392,7 +392,7 @@ agentic Markdown source, a compiled `*.lock.yml`,
   them.
 
 To reproduce the freshness check locally, install the recorded compiler
-(`gh extension install github/gh-aw@<compiler_version>`), run
+(`gh extension install github/gh-aw --pin <compiler_version>`), run
 `gh aw compile --strict`, and check that `git status` is clean.
 
 ## Known limitations
