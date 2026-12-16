@@ -47,6 +47,7 @@ jobs:
     permissions:
       actions: read
       contents: write
+      id-token: write
       issues: write
       pull-requests: write
       copilot-requests: write
@@ -59,7 +60,10 @@ jobs:
 
 The caller supplies `find-pr.outputs.number` after verifying the merged PR
 associated with the `main` push; do not infer it from the merge actor. Grant
-Copilot access to the caller's Actions token. The generated workflow admits
+Copilot access to the caller's Actions token. Grant every permission in the
+example: a caller that grants fewer than the compiled jobs request fails at
+startup. `id-token: write` lets gh-aw request a short-lived OIDC token; it
+grants no repository access. The generated workflow admits
 actors with repository write, maintain, or admin access; other actors,
 including automation identities without those permissions, are not guaranteed
 to start the agent. The generated workflow uses

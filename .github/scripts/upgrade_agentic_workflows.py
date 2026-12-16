@@ -25,6 +25,7 @@ ACTIONS_LOCK = Path(".github/aw/actions-lock.json")
 METADATA_PREFIX = "# gh-aw-metadata: "
 MANIFEST_PREFIX = "# gh-aw-manifest: "
 VERSION_PATTERN = re.compile(r"v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)")
+PERMISSION_LEVELS = {"none": 0, "read": 1, "write": 2}
 
 # Only gh-aw-managed workflow files are proposed. `gh aw upgrade` also creates
 # optional authoring aids (agents, skills, Copilot setup steps); they are
@@ -290,8 +291,41 @@ def upgrade_repository(repo_root: Path, cli: Sequence[str], repository: str) -> 
     return UpgradeResult(tuple(stale), tuple(discarded))
 
 
+def required_permissions(lock_path: Path) -> dict[str, str]:
+    """Return the highest job-level permission per scope; callers must grant at least these."""
+    lines = lock_path.read_text(encoding="utf-8").splitlines()
+    try:
+        start = lines.index("jobs:")
+    except ValueError:
+        return {}
+    permissions: dict[str, str] = {}
+    for index in range(start + 1, len(lines)):
+        if not re.fullmatch(r"    permissions:\s*(?:#.*)?", lines[index]):
+            continue
+        for line in lines[index + 1:]:
+            match = re.fullmatch(r"      ([a-z-]+): (read|write|none)\s*(?:#.*)?", line)
+            if not match:
+                break
+            scope, level = match.groups()
+            if PERMISSION_LEVELS[level] > PERMISSION_LEVELS[permissions.get(scope, "none")]:
+                permissions[scope] = level
+    return permissions
+
+
+def permission_increases(before: dict, after: dict) -> list[str]:
+    increases = []
+    for scope, levels in sorted(after["permissions"].items()):
+        new = max(levels, key=PERMISSION_LEVELS.__getitem__)
+        old = max(before["permissions"].get(scope, {"none"}), key=PERMISSION_LEVELS.__getitem__)
+        if PERMISSION_LEVELS[new] > PERMISSION_LEVELS[old]:
+            increases.append(f"{scope}: {new}")
+    return increases
+
+
 def capture_inventory(repo_root: Path) -> dict[str, dict[str, set[str]]]:
-    inventory: dict[str, dict[str, set[str]]] = {"compiler": {}, "engines": {}, "actions": {}, "containers": {}}
+    inventory: dict[str, dict[str, set[str]]] = {
+        "compiler": {}, "engines": {}, "permissions": {}, "actions": {}, "containers": {},
+    }
 
     def add(section: str, key: str, value: str) -> None:
         inventory[section].setdefault(key, set()).add(value)
@@ -302,6 +336,8 @@ def capture_inventory(repo_root: Path) -> dict[str, dict[str, set[str]]]:
         add("compiler", "gh-aw", str(metadata.get("compiler_version")))
         for engine, version in (metadata.get("engine_versions") or {}).items():
             add("engines", engine, str(version))
+        for scope, level in required_permissions(lock_path).items():
+            add("permissions", scope, level)
         for action in manifest.get("actions") or []:
             if isinstance(action, dict) and isinstance(action.get("repo"), str):
                 add("actions", action["repo"], f"{action.get('version')} ({str(action.get('sha', ''))[:7]})")
@@ -325,7 +361,10 @@ def describe_container(container: object) -> tuple[str, str] | None:
 
 
 def summary_rows(before: dict, after: dict) -> list[tuple[str, str, str]]:
-    labels = {"compiler": "Compiler", "engines": "Engine", "actions": "Action", "containers": "Container"}
+    labels = {
+        "compiler": "Compiler", "engines": "Engine", "permissions": "Permission",
+        "actions": "Action", "containers": "Container",
+    }
     rows = []
     for section, label in labels.items():
         for key in sorted(set(before[section]) | set(after[section])):
@@ -337,13 +376,26 @@ def summary_rows(before: dict, after: dict) -> list[tuple[str, str, str]]:
 
 
 def render_summary(
-    current: str, target: str, rows: list[tuple[str, str, str]], result: UpgradeResult | None
+    current: str,
+    target: str,
+    rows: list[tuple[str, str, str]],
+    result: UpgradeResult | None,
+    increases: Sequence[str] = (),
 ) -> str:
     lines = ["## Agentic workflow upgrade", ""]
     if target == current:
         lines.append(f"The compiled workflows already use the latest stable gh-aw release (`{current}`).")
     else:
         lines.append(f"Upgrades the compiled workflows from gh-aw `{current}` to `{target}`.")
+    if increases:
+        lines += [
+            "",
+            "> [!WARNING]",
+            "> The compiled jobs now request more permissions. Every caller, including callers in other",
+            "> repositories, must grant them before this PR is merged, or its runs fail at startup:",
+            ">",
+        ]
+        lines += [f"> - `{increase}`" for increase in increases]
     if result and result.stale_actions:
         lines += ["", "Composite action pins were refreshed because these actions changed since they were pinned:"]
         lines += [f"- `{path}`" for path in result.stale_actions]
@@ -404,7 +456,9 @@ def main() -> int:
             cli = download_cli(target, Path(tool_dir), repo_root)
             result = upgrade_repository(repo_root, [str(cli)], args.repository)
         changed = bool(git_status(repo_root))
-        summary = render_summary(current, target, summary_rows(before, capture_inventory(repo_root)), result)
+        after = capture_inventory(repo_root)
+        increases = permission_increases(before, after)
+        summary = render_summary(current, target, summary_rows(before, after), result, increases)
 
         if args.github_output:
             append_github_output(

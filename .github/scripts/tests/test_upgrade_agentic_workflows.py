@@ -234,6 +234,33 @@ class AgenticWorkflowUpgraderTests(unittest.TestCase):
             rows,
         )
 
+    def test_new_job_permissions_are_reported_as_caller_requirements(self):
+        lock = self.repo_root / ".github/workflows/demo.lock.yml"
+        header = "".join(lock.read_text(encoding="utf-8").splitlines(keepends=True)[:2])
+
+        def write_jobs(activation_permissions):
+            lock.write_text(
+                header
+                + "permissions: {}\njobs:\n  activation:\n    runs-on: ubuntu-latest\n    permissions:\n"
+                + activation_permissions
+                + "    steps: []\n  conclusion:\n    permissions:\n      issues: write\n",
+                encoding="utf-8",
+            )
+
+        write_jobs("      contents: read\n")
+        before = UPGRADER.capture_inventory(self.repo_root)
+        self.assertEqual({"contents": "read", "issues": "write"}, UPGRADER.required_permissions(lock))
+
+        write_jobs("      contents: write\n      id-token: write # OIDC\n      actions: none\n")
+        after = UPGRADER.capture_inventory(self.repo_root)
+
+        increases = UPGRADER.permission_increases(before, after)
+        self.assertEqual(["contents: write", "id-token: write"], increases)
+        summary = UPGRADER.render_summary("v1.0.0", "v1.1.0", UPGRADER.summary_rows(before, after), None, increases)
+        self.assertIn("must grant them before this PR is merged", summary)
+        self.assertIn("| Permission: `id-token` | none | write |", summary)
+        self.assertEqual([], UPGRADER.permission_increases(after, before))
+
     def test_containers_are_keyed_by_name_across_manifest_formats(self):
         digest = "sha256:" + "a" * 64
         for container in (

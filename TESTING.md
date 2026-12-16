@@ -413,6 +413,14 @@ To reproduce the freshness check locally, install the recorded compiler
 4. Fails closed if files outside the agentic paths change, a stale pin is not
    refreshed, or a second compile differs.
 
+When the upgraded jobs request a permission scope or level they did not
+before, the PR summary starts with a warning listing it. Callers must grant
+it before merge, or their runs fail at startup. That includes callers in
+other repositories that use `okf-source-sync.lock.yml@main`, so update them
+first; granting a scope early is harmless. The OKF preview grants exactly the
+caller permissions documented in README.md and fails at startup in the same
+way.
+
 The PR is created with `reusable-workflows-token`, so the checks above run on
 it, including the OKF preview of the new runtime. Review compiler release
 notes and changed defaults before merging. Manual dispatch defaults to a dry
