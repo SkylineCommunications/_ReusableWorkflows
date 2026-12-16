@@ -5,8 +5,8 @@ description: Trace validation, package construction, signing, artifact handoffs 
 status: draft
 generated: {by: "process:github-copilot", at: "2026-12-04T14:08:38Z"}
 sources:
-  - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/52d9e25b01f572c3cb627858d15024050d535852/.github/workflows/Master%20Workflow.yml
-  - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/52d9e25b01f572c3cb627858d15024050d535852/.github/workflows/Connector%20Master%20Workflow.yml
+  - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/43625e9d5dc054d8cf9655b3075a84e79e17fd11/.github/workflows/Master%20Workflow.yml
+  - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/43625e9d5dc054d8cf9655b3075a84e79e17fd11/.github/workflows/Connector%20Master%20Workflow.yml
   - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/52d9e25b01f572c3cb627858d15024050d535852/.github/actions/determine-version/README.md
   - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/52d9e25b01f572c3cb627858d15024050d535852/.github/actions/pin-dotnet-sdk/README.md
 ---
@@ -18,7 +18,7 @@ sources:
 ## General solutions
 
 1. **Discover and version.** [Master](workflows/master.md) resolves one solution and inspects its projects for DataMiner SDK, WiX and NuGet packaging properties. It also checks whether the caller opted into Ubuntu packaging. Build jobs use the [repository SDK pin](actions/pin-dotnet-sdk.md). [Version determination](actions/determine-version.md) gives branch builds `0.0.<run-number>` and tagged builds the tag version, with separate assembly and MSI representations.
-2. **Validate.** CI restores/builds the solution, runs unit tests and aggregates the quality result. NuGet validation, SonarCloud and DataMiner publish-token checks have different conditions. For example, Master skips Sonar analysis for fork PRs and Dependabot, and validates the Catalog token for tagged DataMiner solutions.
+2. **Validate.** CI restores/builds the solution, runs unit tests and aggregates the quality result. NuGet validation, SonarCloud and DataMiner publish-token checks have different conditions. For example, Master skips Sonar analysis for fork PRs, Dependabot runs and Skyline-managed organizations, and validates the Catalog token for tagged DataMiner solutions.
 3. **Package alongside CI.** Except on fork PRs and Dependabot runs, Windows builds ordinary projects first, signs eligible assemblies when OIDC is available, builds WiX installers, stages/verifies them, and then builds DataMiner package projects. Later stages suppress project-reference rebuilds so they do not overwrite signed inputs. Packages can include a software bill of materials (SBOM). When requested, Ubuntu separately builds one Debian package per listed project.
 4. **Publish from the staged artifacts.** A tag alone is insufficient: consumers of Windows artifacts also depend on CI, Windows packaging and the relevant artifact being present.
 
