@@ -5,6 +5,7 @@
 - **Update:** Source-sync for merged PR #229 (`b100e83`): added the repository-only [Test agentic workflows](workflow-map.md#repository-only-workflows) check and the rule against hand-editing compiled agentic locks to the workflow map; refreshed source references for the calling guide and identity concepts. Content remains draft and unreviewed.
 - **Update:** Source-sync for merged PR #231 (`d2e5e1d`): added the repository-only [Upgrade agentic workflows](workflow-map.md#repository-only-workflows) maintenance workflow to the workflow map and the guard-trigger caller list; added the `id-token: write` scope now requested by the compiled OKF source-sync jobs; refreshed source pins for the calling, identity and workflow concepts. Content remains draft and unreviewed.
 - **Update:** Source-sync for merged PR #234 (`43625e9`): Skyline-managed organizations now skip SonarCloud analysis in [Master](workflows/master.md) and [Connector Master](workflows/connector-master.md) even when the input is set, and do not load the `sonar-token` secret; the workflows warn that the input can be removed. Refreshed source pins for the master, connector, build-to-release and calling concepts. Content remains draft and unreviewed.
+- **Update:** Source-sync for merged PR #233 (`549d403`): added the callable [Create Release](workflows/create-release.md) workflow, its caller and direct `guard-trigger` use, and its tag-only scope in the workflow map, calling guide and build-to-release process. Content remains draft and unreviewed.
 
 ## 2026-12-07
 

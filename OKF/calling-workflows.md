@@ -46,6 +46,7 @@ jobs:
 - Grant the token scopes the called jobs declare, rather than copying the legacy wrappers' `write-all`. A nested workflow cannot elevate the caller's permissions. See [identity and permissions](identity-and-permissions.md) and GitHub's [reusable workflow reference](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows).
 - This example does **not** select tag pushes. To release, configure the consumer's matching tag trigger and the intended publish destination. See [build to release](build-to-release.md) before enabling a publishing path.
 - `sonarcloud-project-name` (`sonarCloudProjectName` on Connector Master) turns on SonarCloud analysis. Skyline-managed organizations skip it even when the input is set, do not load the `sonar-token` Key Vault secret, and the run warns that the input can be removed. The README's SonarCloud analysis section describes the skip conditions.
+- To create only the GitHub release record for a stable tag, call [Create Release](workflows/create-release.md) from a tag-triggered job with `contents: write`. It does not build or publish packages.
 - Read declared return values from a dependent job, for example `needs.metadata.outputs.catalog-links` after a job named `metadata` calls [Update Catalog Details](workflows/catalog-details.md). An internal job output, an uploaded artifact and a `workflow_call` output are different interfaces.
 
 ## Compatibility inputs

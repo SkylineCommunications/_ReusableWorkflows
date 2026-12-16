@@ -7,6 +7,7 @@
 - [Update Catalog Details Workflow](catalog-details.md) - Update metadata, independently of publishing a package version.
 - [Playwright Docker ACR Workflow](playwright-acr.md) - Build and push a .NET live-service test image to ACR. For Skyline repositories only.
 - [Create Prerelease Workflow](create-prerelease.md) - Create a prerelease tag from an admin-reviewed fork PR head for a consumer's release workflow.
+- [Create Release Workflow](create-release.md) - Create a published GitHub release for an existing stable version tag that has no release. It does not build or publish packages.
 
 ## Active supporting workflows
 
