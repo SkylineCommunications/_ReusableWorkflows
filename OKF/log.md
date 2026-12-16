@@ -1,5 +1,9 @@
 # Bundle history
 
+## 2026-12-16
+
+- **Update:** Source-sync for merged PR #229 (`b100e83`): added the repository-only [Test agentic workflows](workflow-map.md#repository-only-workflows) check and the rule against hand-editing compiled agentic locks to the workflow map; refreshed source references for the calling guide and identity concepts. Content remains draft and unreviewed.
+
 ## 2026-12-07
 
 - **Addition:** Added the [composite action catalog](actions/index.md) and one concept per `runs.using: composite` manifest at [source snapshot `20259e8`](https://github.com/SkylineCommunications/_ReusableWorkflows/tree/20259e8a8b815ebd3a24ce46b9ae445f98f8f2e6). Caller links distinguish direct `uses:` calls from shared scripts and smoke tests.

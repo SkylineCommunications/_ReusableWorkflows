@@ -8,7 +8,7 @@ sources:
   - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/52d9e25b01f572c3cb627858d15024050d535852/.github/actions/guard-trigger/action.yml
   - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/52d9e25b01f572c3cb627858d15024050d535852/.github/actions/resolve-oidc/action.yml
   - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/52d9e25b01f572c3cb627858d15024050d535852/.github/actions/load-secrets/README.md
-  - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/52d9e25b01f572c3cb627858d15024050d535852/.github/instructions/reusable-workflows.instructions.md
+  - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/b100e8387b0bb8975ae83cf6c95a36f9b0beba09/.github/instructions/reusable-workflows.instructions.md
 ---
 
 # Identity and permissions at the workflow boundary
