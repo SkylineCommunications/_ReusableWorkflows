@@ -77,8 +77,11 @@ its own tag, so preparing a manual ref does not move or interfere with the
 shared `test-downstream` tag used by the integration-test battery.
 
 For an agentic workflow, call its compiled `*.lock.yml` at `@test-pr-<number>`
-from a manual caller in an approved test repository. For OKF source sync, use
-a merged fixture PR and set `preview: true` so the workflow does not publish.
+from a manual caller in an approved test repository. For OKF source sync in
+this repository, `Test agentic workflows.yml` already runs a preview on the PR
+(see [Agentic workflows](#agentic-workflows)); use a test ref only to preview
+it from another repository, with a merged fixture PR and `preview: true` so
+the workflow does not publish.
 Compile the Markdown with `gh aw compile` and commit the generated lock before
 requesting a test ref. Tag preparation validates the action pins; it does not
 recompile the workflow, bypass gh-aw freshness checks, or run the agent.
@@ -269,8 +272,8 @@ preparation as `/prepare-test`. Changes to an agentic Markdown source count
 as changes to its compiled workflow. If `/test` detects an affected
 `*.lock.yml` but no mapped receivers, it prepares `test-downstream` and
 reports the battery as not applicable; no agent runs and there is nothing to
-retry. OKF has no mapped receiver. Use `/prepare-test` for a stable per-PR
-ref for its manual preview.
+retry. OKF has no mapped receiver; `Test agentic workflows.yml` previews it
+on the PR instead (see [Agentic workflows](#agentic-workflows)).
 
 ## Admin prerelease command
 
@@ -363,6 +366,34 @@ conventions). Checklist:
 `.github/actions/**`) remains the first line of defense with per-action smoke
 tests and idempotency assertions. The battery complements it: `/test` maps
 changed actions to the workflows that consume them and dispatches those repos.
+
+## Agentic workflows
+
+`Test agentic workflows.yml` runs on PRs and `main` pushes that touch an
+agentic Markdown source, a compiled `*.lock.yml`,
+`okf-source-sync-review.yml`, or `.github/aw/**`:
+
+- **Lock freshness** reads `compiler_version` from each lock's
+  `gh-aw-metadata` header, downloads that exact gh-aw release
+  (checksum-verified), runs `gh aw compile --strict`, and fails on any
+  difference. The `github/gh-aw-actions/*` pins and the generated steps are
+  version-locked to the compiler, so never edit a lock or its pins by hand.
+  Dependabot excludes `*.lock.yml`; move to a newer compiler with
+  `gh aw upgrade` and commit the regenerated locks and `.github/aw/`
+  together.
+- **OKF preview** calls the PR's `okf-source-sync.lock.yml` with
+  `preview: true` against merged fixture PR #219. Safe outputs are staged,
+  so nothing is published, but the agent and threat detection run end to end
+  and consume Copilot requests (about 5–10 minutes). It runs for same-repo,
+  non-Dependabot PRs; dispatch the workflow on a branch to preview another
+  merged PR. Composite actions inside the lock stay pinned to the SHA recorded
+  in `.github/aw/actions-lock.json`, so the preview does not exercise
+  unreleased changes to those actions; `Test composite actions.yml` covers
+  them.
+
+To reproduce the freshness check locally, install the recorded compiler
+(`gh extension install github/gh-aw@<compiler_version>`), run
+`gh aw compile --strict`, and check that `git status` is clean.
 
 ## Known limitations
 

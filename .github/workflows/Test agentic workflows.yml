@@ -1,0 +1,124 @@
+name: Test agentic workflows
+
+# Guards the compiled GitHub Agentic Workflows (gh-aw) in this repository.
+#
+# lock-freshness recompiles every agentic Markdown source with the exact gh-aw
+# compiler recorded in its lock file and fails on any difference. The
+# github/gh-aw-actions pins and generated steps are version-locked to that
+# compiler, so hand edits (for example a Dependabot bump of one pin) break the
+# workflow at runtime even though the YAML stays valid.
+#
+# okf-preview runs the compiled OKF source sync from the tested revision
+# against a merged fixture PR with preview: true. Safe outputs are staged, so
+# nothing is published, but the agent and threat detection do run and consume
+# Copilot requests. It is skipped for fork and Dependabot PRs, which cannot
+# receive the required token permissions.
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/*.md'
+      - '.github/workflows/*.lock.yml'
+      - '.github/workflows/okf-source-sync-review.yml'
+      - '.github/workflows/Test agentic workflows.yml'
+      - '.github/aw/**'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/*.md'
+      - '.github/workflows/*.lock.yml'
+      - '.github/workflows/okf-source-sync-review.yml'
+      - '.github/workflows/Test agentic workflows.yml'
+      - '.github/aw/**'
+  workflow_dispatch:
+    inputs:
+      source-pr:
+        description: Merged PR used as the OKF preview fixture.
+        required: false
+        type: number
+        default: 219
+
+permissions: {}
+
+concurrency:
+  group: test-agentic-workflows-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lock-freshness:
+    name: Compiled lock files are up to date
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Recompile with the recorded gh-aw compiler
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          locks=(.github/workflows/*.lock.yml)
+          if [ "${#locks[@]}" -eq 0 ]; then
+            echo "No compiled agentic workflows found."
+            exit 0
+          fi
+
+          version=""
+          for lock in "${locks[@]}"; do
+            if ! lock_version=$(sed -n '1s/^# gh-aw-metadata: //p' "$lock" | jq -er '.compiler_version') ||
+               [[ ! "$lock_version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error file=$lock::Missing or invalid gh-aw compiler_version metadata on line 1."
+              exit 1
+            fi
+            if [ -n "$version" ] && [ "$lock_version" != "$version" ]; then
+              echo "::error file=$lock::Lock files were compiled with different gh-aw versions ($version and $lock_version)."
+              exit 1
+            fi
+            version=$lock_version
+          done
+
+          echo "Recompiling with gh-aw $version"
+          tool_dir="$RUNNER_TEMP/gh-aw-cli"
+          mkdir -p "$tool_dir"
+          gh release download "$version" --repo github/gh-aw \
+            --pattern linux-amd64 --pattern checksums.txt --dir "$tool_dir"
+          (cd "$tool_dir" && grep -E '^[0-9a-f]{64}  linux-amd64$' checksums.txt | sha256sum --check --strict -)
+          chmod +x "$tool_dir/linux-amd64"
+          "$tool_dir/linux-amd64" compile --strict --no-check-update
+
+          if [ -n "$(git status --porcelain --untracked-files=all)" ]; then
+            git --no-pager diff
+            git status --short --untracked-files=all
+            echo "::error::Compiled agentic workflows differ from gh-aw $version output. Do not edit *.lock.yml by hand: run 'gh aw compile --strict' with gh-aw $version and commit the result, or use 'gh aw upgrade' to move to a newer compiler and its matching actions."
+            exit 1
+          fi
+          echo "All compiled agentic workflows match gh-aw $version output."
+
+  okf-preview:
+    name: Preview OKF source sync
+    needs: lock-freshness
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       github.actor != 'dependabot[bot]')
+    # The called workflow's jobs request these scopes even in preview mode.
+    permissions:
+      actions: read
+      contents: write
+      issues: write
+      pull-requests: write
+      copilot-requests: write
+    uses: ./.github/workflows/okf-source-sync.lock.yml
+    with:
+      # PR #219 changed only a declared OKF source (the compiled lock), so the
+      # full pipeline runs and the agent typically concludes with noop.
+      source-pr: ${{ inputs.source-pr || 219 }}
+      pr-mode: per-pr
+      preview: true

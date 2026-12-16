@@ -68,7 +68,9 @@ front-matter parser dependency, and requires the caller to allow Actions to
 create pull requests. PRs created with `GITHUB_TOKEN` do not normally trigger
 other workflows. It requests review from the merged PR's eligible author;
 it never assigns users. Its compiled lock file is regenerated with
-`gh aw compile okf-source-sync --strict` using gh-aw v1.2.2.
+`gh aw compile okf-source-sync --strict` using gh-aw v1.2.2. Do not edit the
+lock or its action pins by hand; `Test agentic workflows.yml` recompiles it on
+every PR and previews it end to end (see [TESTING.md](TESTING.md#agentic-workflows)).
 
 ### OKF source-sync reviewer follow-up
 
