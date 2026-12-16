@@ -306,15 +306,22 @@ def capture_inventory(repo_root: Path) -> dict[str, dict[str, set[str]]]:
             if isinstance(action, dict) and isinstance(action.get("repo"), str):
                 add("actions", action["repo"], f"{action.get('version')} ({str(action.get('sha', ''))[:7]})")
         for container in manifest.get("containers") or []:
-            if not isinstance(container, dict) or not isinstance(container.get("image"), str):
-                continue
-            image = container["image"]
-            name, separator, tag = image.rpartition(":")
-            if not separator or "/" in tag:
-                name, tag = image, ""
-            digest = str(container.get("digest") or "").removeprefix("sha256:")[:12]
-            add("containers", name, f"{tag or 'untagged'} ({digest})")
+            described = describe_container(container)
+            if described:
+                add("containers", *described)
     return inventory
+
+
+def describe_container(container: object) -> tuple[str, str] | None:
+    """Return (image name, "tag (digest)") for old and new gh-aw manifest container formats."""
+    if not isinstance(container, dict) or not isinstance(container.get("image"), str):
+        return None
+    reference, _, inline_digest = container["image"].partition("@")
+    name, separator, tag = reference.rpartition(":")
+    if not separator or "/" in tag:
+        name, tag = reference, ""
+    digest = str(container.get("digest") or inline_digest).removeprefix("sha256:")[:12]
+    return name, f"{tag or 'untagged'} ({digest or 'unpinned'})"
 
 
 def summary_rows(before: dict, after: dict) -> list[tuple[str, str, str]]:
@@ -322,8 +329,8 @@ def summary_rows(before: dict, after: dict) -> list[tuple[str, str, str]]:
     rows = []
     for section, label in labels.items():
         for key in sorted(set(before[section]) | set(after[section])):
-            old = ", ".join(sorted(before[section].get(key, ()))) or "—"
-            new = ", ".join(sorted(after[section].get(key, ()))) or "—"
+            old = ", ".join(sorted(before[section].get(key, ()))) or "none"
+            new = ", ".join(sorted(after[section].get(key, ()))) or "none"
             if old != new:
                 rows.append((f"{label}: `{key}`", old, new))
     return rows

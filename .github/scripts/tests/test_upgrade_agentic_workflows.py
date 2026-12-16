@@ -234,6 +234,21 @@ class AgenticWorkflowUpgraderTests(unittest.TestCase):
             rows,
         )
 
+    def test_containers_are_keyed_by_name_across_manifest_formats(self):
+        digest = "sha256:" + "a" * 64
+        for container in (
+            {"image": "ghcr.io/org/agent:1.2", "digest": digest},
+            {"image": f"ghcr.io/org/agent:1.2@{digest}", "digest": ""},
+        ):
+            with self.subTest(container=container):
+                self.assertEqual(
+                    ("ghcr.io/org/agent", "1.2 (aaaaaaaaaaaa)"), UPGRADER.describe_container(container)
+                )
+        self.assertEqual(
+            ("localhost:5000/node", "untagged (unpinned)"),
+            UPGRADER.describe_container({"image": "localhost:5000/node"}),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
