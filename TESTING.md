@@ -297,6 +297,15 @@ The command deliberately retains any existing release-workflow tag side
 effects. A `GITHUB_TOKEN`-created tag would not trigger the release; verify
 the PAT-created tag does.
 
+## Tag release workflow
+
+`Create Release Workflow.yml` runs its script from `_ReusableWorkflows@main`,
+so `/prepare-test` tags don't change the script under test. Its script tests
+run with the maintenance test workflow and have no downstream receiver. Pilot
+a script change after merge in a NuGet repository: push an unused stable tag
+and confirm one `Release v{version}` release with generated notes. Re-running
+the job, or pushing a prerelease tag, must not create another release.
+
 ## Manual test-all on main (no PR)
 
 In this repository, open **Actions → Test Downstream → Run workflow** and

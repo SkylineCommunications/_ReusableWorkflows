@@ -17,6 +17,7 @@ across the fleet and can be evolved in a single place.
 | `DataMiner App Packages Master Workflow.yml`              | *(deprecated)* Thin redirect to `Master Workflow.yml` for app packages.       |
 | `Update Catalog Details Workflow.yml`                     | Update Catalog metadata on release.                                           |
 | `Create Prerelease Workflow.yml`                           | Admin-only `/create-prerelease` command for forked NuGet PRs.                 |
+| `Create Release Workflow.yml`                             | Creates a `Release v{version}` GitHub release with generated notes for a stable version tag that has no release. |
 | `okf-source-sync.lock.yml`                                | Copilot-assisted OKF updates for merged source PRs, with configurable PR reuse. |
 | `okf-source-sync-review.yml`                              | Requests the original source PR author to review a generated OKF sync PR.      |
 
@@ -248,6 +249,47 @@ publishing credentials; other tag-only side effects, including Catalog uploads
 where configured, still occur. Failed or stale requests do not move existing
 tags. A tag left by a late failure must be inspected and recovered manually;
 use a new version for a new request rather than retrying an already-created tag.
+
+### GitHub release from a version tag
+
+`Create Release Workflow.yml` creates a published release named
+`Release v{version}` with GitHub-generated notes when a stable version tag has
+no release yet. Grant the job `contents: write`:
+
+```yaml
+name: Create release
+
+on:
+  push:
+    tags:
+      - "[0-9]+.[0-9]+.[0-9]+"
+
+jobs:
+  release:
+    permissions:
+      contents: write
+    uses: SkylineCommunications/_ReusableWorkflows/.github/workflows/Create Release Workflow.yml@main
+```
+
+To create the release only after a successful publish, add the job to the
+existing tag-triggered CI caller instead, with `needs: <CI job>` and
+`if: github.ref_type == 'tag'`. To backfill an existing tag, pass it as the
+`tag` input, for example from a `workflow_dispatch` input.
+
+- Only stable tags such as `1.2.3` or `v1.2.3` (two to four numeric parts)
+  get a release. Tags containing `-` (prereleases, including `-internal.`) are
+  skipped; other tags are skipped with a warning.
+- An existing release or draft for the tag is left untouched. To write the
+  notes yourself, create a draft for the tag before pushing it, or edit the
+  generated release afterwards.
+- The tag must already exist; the workflow never creates or moves tags.
+- The release becomes **Latest** only when its version is higher than every
+  published stable release, so maintenance-line tags don't take the badge.
+- Generated notes follow the repository's `.github/release.yml`, if present.
+- The release is created with `GITHUB_TOKEN`, so it doesn't trigger `release`
+  workflows. Tags pushed with `GITHUB_TOKEN` don't trigger this workflow either.
+- Master Workflow's Catalog upload uses the release notes only if the release
+  exists before that job runs.
 
 ### Example: with OIDC override and catalog identifier mappings
 
