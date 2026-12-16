@@ -8,7 +8,7 @@ resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/main/
 generated: {by: "process:github-copilot", at: "2026-12-04T14:08:38Z"}
 sources:
   - id: workflow
-    resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/52d9e25b01f572c3cb627858d15024050d535852/.github/workflows/Connector%20Master%20Workflow.yml
+    resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/43625e9d5dc054d8cf9655b3075a84e79e17fd11/.github/workflows/Connector%20Master%20Workflow.yml
   - id: gate-interface
     resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/52d9e25b01f572c3cb627858d15024050d535852/.github/actions/quality-gate-summary/action.yml
 ---
@@ -21,8 +21,8 @@ The Windows quality job builds, runs unit tests and optional SonarCloud analysis
 
 ## Caller contract
 
-- **Inputs:** Optional strings `solution-filter-name` (one `.sln` or `.slnx` file name) and `sonarCloudProjectName`, optional boolean `debug` (defaults to `false`), the [OIDC inputs](../identity-and-permissions.md#oidc-inputs), and the five obsolete [compatibility inputs](../calling-workflows.md#compatibility-inputs). Note the different spelling of the Sonar input from Master.
-- **Secrets:** Optional `api-key` (Catalog), `sonarCloudToken` (analysis) and `azureToken` (feeds).
+- **Inputs:** Optional strings `solution-filter-name` (one `.sln` or `.slnx` file name) and `sonarCloudProjectName`, optional boolean `debug` (defaults to `false`), the [OIDC inputs](../identity-and-permissions.md#oidc-inputs), and the five obsolete [compatibility inputs](../calling-workflows.md#compatibility-inputs). Note the different spelling of the Sonar input from Master. In Skyline-managed organizations analysis is skipped even when this input is set, and the run warns that the input can be removed.
+- **Secrets:** Optional `api-key` (Catalog), `sonarCloudToken` (analysis; the `sonar-token` Key Vault secret is not loaded for Skyline-managed organizations) and `azureToken` (feeds).
 - **Output:** `quality_gate` is the declared caller output. The gate job also enforces failure independently of this output.
 - **Permissions:** Trigger, compatibility and OIDC checks use `contents: read`. The gate adds `packages: read`, `id-token: write` and `pull-requests: write`. Artifact creation/registration request `contents: read`, `packages: read`, `id-token: write`; the branch Catalog-generation job requests `contents: write` instead of read. The managed default-branch repo-type job uses `contents: read` and `id-token: write`.
 

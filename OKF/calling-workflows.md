@@ -5,9 +5,9 @@ description: Select an entry point and pass events, typed inputs, secrets and to
 status: draft
 generated: {by: "process:github-copilot", at: "2026-12-04T14:08:38Z"}
 sources:
-  - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/52d9e25b01f572c3cb627858d15024050d535852/.github/workflows/Master%20Workflow.yml
-  - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/52d9e25b01f572c3cb627858d15024050d535852/.github/workflows/Connector%20Master%20Workflow.yml
-  - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/d2e5e1d9437ce9838c553653140c5f8f692d6feb/README.md
+  - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/43625e9d5dc054d8cf9655b3075a84e79e17fd11/.github/workflows/Master%20Workflow.yml
+  - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/43625e9d5dc054d8cf9655b3075a84e79e17fd11/.github/workflows/Connector%20Master%20Workflow.yml
+  - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/43625e9d5dc054d8cf9655b3075a84e79e17fd11/README.md
 ---
 
 # Calling a reusable workflow
@@ -45,6 +45,7 @@ jobs:
 - Pass declared inputs under `with` with their declared types. Pass named secrets under `secrets`, or use `secrets: inherit` for a supported same-organization/enterprise caller where appropriate. Each hop in a chain must pass secrets to the next. Do not put secret values in inputs or examples.
 - Grant the token scopes the called jobs declare, rather than copying the legacy wrappers' `write-all`. A nested workflow cannot elevate the caller's permissions. See [identity and permissions](identity-and-permissions.md) and GitHub's [reusable workflow reference](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows).
 - This example does **not** select tag pushes. To release, configure the consumer's matching tag trigger and the intended publish destination. See [build to release](build-to-release.md) before enabling a publishing path.
+- `sonarcloud-project-name` (`sonarCloudProjectName` on Connector Master) turns on SonarCloud analysis. Skyline-managed organizations skip it even when the input is set, do not load the `sonar-token` Key Vault secret, and the run warns that the input can be removed. The README's SonarCloud analysis section describes the skip conditions.
 - To create only the GitHub release record for a stable tag, call [Create Release](workflows/create-release.md) from a tag-triggered job with `contents: write`. It does not build or publish packages.
 - Read declared return values from a dependent job, for example `needs.metadata.outputs.catalog-links` after a job named `metadata` calls [Update Catalog Details](workflows/catalog-details.md). An internal job output, an uploaded artifact and a `workflow_call` output are different interfaces.
 
