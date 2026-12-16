@@ -12,7 +12,7 @@ sources:
   - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/20259e8a8b815ebd3a24ce46b9ae445f98f8f2e6/.github/actions/okf-source-sync/okf-source-sync.ps1
   - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/20259e8a8b815ebd3a24ce46b9ae445f98f8f2e6/.github/actions/okf-source-sync/parse-frontmatter.py
   - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/20259e8a8b815ebd3a24ce46b9ae445f98f8f2e6/.github/actions/okf-source-sync/requirements.txt
-  - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/20259e8a8b815ebd3a24ce46b9ae445f98f8f2e6/.github/workflows/okf-source-sync.lock.yml
+  - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/d2e5e1d9437ce9838c553653140c5f8f692d6feb/.github/workflows/okf-source-sync.lock.yml
 ---
 
 # okf-source-sync

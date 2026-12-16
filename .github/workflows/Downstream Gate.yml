@@ -1,9 +1,10 @@
 name: Downstream Gate
 
 # Posts the `downstream-tests` commit status that branch protection requires.
-# PRs touching reusable workflows or composite actions start as `pending`
-# (a maintainer with write access must comment /test to run the downstream
-# battery); all other PRs pass immediately as not applicable.
+# PRs touching reusable workflows or composite actions that a mapped downstream
+# repository depends on start as `pending` (a maintainer with write access must
+# comment /test to run the downstream battery); all other PRs pass immediately
+# as not applicable, exactly as /test would report them.
 #
 # Fork PRs: GITHUB_TOKEN is read-only there, so no status can be posted and
 # the required check stays "expected" — merge remains blocked until a
@@ -26,7 +27,7 @@ jobs:
     name: Set downstream-tests status
     runs-on: ubuntu-latest
     steps:
-      # No checkout: the diff comes from the API, so no PR code is executed here.
+      # The PR diff comes from the API; PR code is never executed here.
       - name: Determine whether PR affects workflows or actions
         id: relevance
         env:
@@ -43,12 +44,60 @@ jobs:
             echo "relevant=false" >> "$GITHUB_OUTPUT"
           fi
 
+      # Only the trusted base revision is checked out and executed. The PR head is
+      # fetched as git data and only inspected (git diff / git grep).
+      - name: Checkout base revision
+        if: steps.relevance.outputs.relevant == 'true' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Mirrors the /test mapping so PRs that no mapped consumer depends on (for
+      # example a dependency bump of an agentic workflow) don't wait on a /test
+      # that would only report "not applicable". Any failure keeps the PR pending.
+      - name: Determine whether mapped downstream consumers are affected
+        id: mapped
+        continue-on-error: true
+        if: steps.relevance.outputs.relevant == 'true' && github.event.pull_request.head.repo.full_name == github.repository
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' fetch --no-tags origin \
+            "+refs/pull/$PR_NUMBER/head:refs/remotes/pull/$PR_NUMBER/head"
+
+          changed=$(python3 -I .github/scripts/downstream_test_ref.py affected "$BASE_SHA" "$HEAD_SHA")
+          echo "Affected workflow files:"
+          echo "$changed"
+
+          targets=$(yq -r '.env.DOWNSTREAM_MAP' ".github/workflows/Test Downstream.yml" | jq -r --arg changed "$changed" '
+            ($changed | split("\n") | map(select(. != ""))) as $changed_files |
+            map(select(.workflows as $wfs | $changed_files | any(. as $cf | $wfs | any(. == $cf)))) |
+            .[].repo
+          ')
+
+          if [[ -z "$targets" ]]; then
+            echo "No mapped downstream consumers are affected."
+            echo "affected=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Affected consumers:"
+            echo "$targets"
+            echo "affected=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Post downstream-tests status
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           RELEVANT: ${{ steps.relevance.outputs.relevant }}
+          MAPPED_AFFECTED: ${{ steps.mapped.outputs.affected }}
           IS_FORK: ${{ github.event.pull_request.head.repo.full_name != github.repository }}
           TARGET_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
@@ -59,12 +108,15 @@ jobs:
             exit 0
           fi
 
-          if [[ "$RELEVANT" == "true" ]]; then
-            state='pending'
-            description='Comment /test (write access required) to run the downstream test battery'
-          else
+          if [[ "$RELEVANT" != "true" ]]; then
             state='success'
             description='Not applicable — no reusable workflow or composite action changes'
+          elif [[ "$MAPPED_AFFECTED" == "false" ]]; then
+            state='success'
+            description='Not applicable — no mapped downstream consumers affected'
+          else
+            state='pending'
+            description='Comment /test (write access required) to run the downstream test battery'
           fi
 
           gh api "repos/$REPO/statuses/$HEAD_SHA" \

@@ -15,7 +15,7 @@ against real consumer repositories before they reach the fleet.
 
 ```mermaid
 flowchart TD
-    PR[PR in _ReusableWorkflows] -->|on: pull_request| Gate["Downstream Gate.yml<br/>posts commit status 'downstream-tests'<br/>pending (workflows/actions touched) or success (n/a)"]
+    PR[PR in _ReusableWorkflows] -->|on: pull_request| Gate["Downstream Gate.yml<br/>posts commit status 'downstream-tests'<br/>pending (mapped consumers affected) or success (n/a)"]
     PR -->|maintainer comments /test| TD["Test Downstream.yml (runs from main)"]
       MAIN["manual workflow_dispatch on main"] -->|test-all, no source PR| TD
       PR -->|maintainer comments /prepare-test| MANUAL["Create/update per-PR tag<br/>test-pr-&lt;number&gt;<br/>with self-consistent action refs"]
@@ -77,8 +77,11 @@ its own tag, so preparing a manual ref does not move or interfere with the
 shared `test-downstream` tag used by the integration-test battery.
 
 For an agentic workflow, call its compiled `*.lock.yml` at `@test-pr-<number>`
-from a manual caller in an approved test repository. For OKF source sync, use
-a merged fixture PR and set `preview: true` so the workflow does not publish.
+from a manual caller in an approved test repository. For OKF source sync in
+this repository, `Test agentic workflows.yml` already runs a preview on the PR
+(see [Agentic workflows](#agentic-workflows)); use a test ref only to preview
+it from another repository, with a merged fixture PR and `preview: true` so
+the workflow does not publish.
 Compile the Markdown with `gh aw compile` and commit the generated lock before
 requesting a test ref. Tag preparation validates the action pins; it does not
 recompile the workflow, bypass gh-aw freshness checks, or run the agent.
@@ -238,8 +241,12 @@ the supported battery.
 ## Running and interpreting the battery
 
 1. Open a PR. The gate sets `downstream-tests` to *pending* if reusable
-   workflows or composite actions are touched (composite-action-only changes
-   are mapped to their consuming workflows automatically).
+   workflows or composite actions are touched that a mapped repository
+   depends on (composite-action-only changes are mapped to their consuming
+   workflows automatically). If nothing mapped is affected (for example an
+   agentic workflow with no receiver), the gate sets it to *success* right
+   away, and again after every push, so no `/test` is needed to merge. If the
+   mapping cannot be computed, the status stays *pending*.
 2. A user with write access comments `/test` (affected repos only) or
    `/test-all` (every mapped repo). For a fork, the maintainer must first review
    the exact head and append its full SHA to the command. This is privileged
@@ -265,8 +272,8 @@ preparation as `/prepare-test`. Changes to an agentic Markdown source count
 as changes to its compiled workflow. If `/test` detects an affected
 `*.lock.yml` but no mapped receivers, it prepares `test-downstream` and
 reports the battery as not applicable; no agent runs and there is nothing to
-retry. OKF has no mapped receiver. Use `/prepare-test` for a stable per-PR
-ref for its manual preview.
+retry. OKF has no mapped receiver; `Test agentic workflows.yml` previews it
+on the PR instead (see [Agentic workflows](#agentic-workflows)).
 
 ## Admin prerelease command
 
@@ -289,6 +296,15 @@ and package destination first; non-internal tags may publish to NuGet.org.
 The command deliberately retains any existing release-workflow tag side
 effects. A `GITHUB_TOKEN`-created tag would not trigger the release; verify
 the PAT-created tag does.
+
+## Tag release workflow
+
+`Create Release Workflow.yml` runs its script from `_ReusableWorkflows@main`,
+so `/prepare-test` tags don't change the script under test. Its script tests
+run with the maintenance test workflow and have no downstream receiver. Pilot
+a script change after merge in a NuGet repository: push an unused stable tag
+and confirm one `Release v{version}` release with generated notes. Re-running
+the job, or pushing a prerelease tag, must not create another release.
 
 ## Manual test-all on main (no PR)
 
@@ -359,6 +375,67 @@ conventions). Checklist:
 `.github/actions/**`) remains the first line of defense with per-action smoke
 tests and idempotency assertions. The battery complements it: `/test` maps
 changed actions to the workflows that consume them and dispatches those repos.
+
+## Agentic workflows
+
+`Test agentic workflows.yml` runs on PRs and `main` pushes that touch an
+agentic Markdown source, a compiled `*.lock.yml`,
+`okf-source-sync-review.yml`, or `.github/aw/**`:
+
+- **Lock freshness** reads `compiler_version` from each lock's
+  `gh-aw-metadata` header, downloads that exact gh-aw release
+  (checksum-verified), runs `gh aw compile --strict`, and fails on any
+  difference. The `github/gh-aw-actions/*` pins and the generated steps are
+  version-locked to the compiler, so never edit a lock or its pins by hand.
+  Dependabot excludes `*.lock.yml`; upgrades come from
+  `Upgrade agentic workflows.yml` (see below).
+- **OKF preview** calls the PR's `okf-source-sync.lock.yml` with
+  `preview: true` against merged fixture PR #219. Safe outputs are staged,
+  so nothing is published, but the agent and threat detection run end to end
+  and consume Copilot requests (about 5–10 minutes). It runs for same-repo,
+  non-Dependabot PRs; dispatch the workflow on a branch to preview another
+  merged PR. Composite actions inside the lock stay pinned to the SHA recorded
+  in `.github/aw/actions-lock.json`, so the preview does not exercise
+  unreleased changes to those actions; `Test composite actions.yml` covers
+  them.
+
+To reproduce the freshness check locally, install the recorded compiler
+(`gh extension install github/gh-aw --pin <compiler_version>`), run
+`gh aw compile --strict`, and check that `git status` is clean.
+
+### Upgrading agentic workflows
+
+`Upgrade agentic workflows.yml` runs every Monday and maintains one PR from
+`automation/upgrade-agentic-workflows`. Its script
+(`.github/scripts/upgrade_agentic_workflows.py`):
+
+1. Selects the latest *stable* gh-aw release, never older than the recorded
+   `compiler_version`, and downloads it (checksum-verified).
+2. Runs `gh aw upgrade --no-skill --no-mcp` for codemods, action pins,
+   engine and container versions. Optional authoring files the upgrade
+   creates (for example `.github/agents/agentic-workflows.md`) are discarded
+   before the final compile, because the compiler records them in the lock.
+3. Recompiles with `--force-refresh-action-pins` only when a pinned
+   `.github/actions/<name>` folder differs between its pinned commit and
+   `main`. This publishes merged composite changes to the compiled workflow
+   without a PR for every unrelated `main` commit.
+4. Fails closed if files outside the agentic paths change, a stale pin is not
+   refreshed, or a second compile differs.
+
+When the upgraded jobs request a permission scope or level they did not
+before, the PR summary starts with a warning listing it. Callers must grant
+it before merge, or their runs fail at startup. That includes callers in
+other repositories that use `okf-source-sync.lock.yml@main`, so update them
+first; granting a scope early is harmless. The OKF preview grants exactly the
+caller permissions documented in README.md and fails at startup in the same
+way.
+
+The PR is created with `reusable-workflows-token`, so the checks above run on
+it, including the OKF preview of the new runtime. Review compiler release
+notes and changed defaults before merging. Manual dispatch defaults to a dry
+run; set `dry-run` to `false` from `main` to create or update the PR. To
+upgrade by hand instead, run the script from a clean checkout:
+`python .github/scripts/upgrade_agentic_workflows.py --repository SkylineCommunications/_ReusableWorkflows`.
 
 ## Known limitations
 

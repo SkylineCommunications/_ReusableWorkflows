@@ -52,6 +52,7 @@ After editing a reusable workflow:
 - `Update managed dependency versions.yml` is the normal path for updating the listed stable versions of `Skyline.DataMiner.Core.AppPackageInstaller` and `Skyline.DataMiner.Sdk`. It maintains one PR from `automation/update-managed-dependency-versions`; manual dispatch defaults to previewing the validated diff and can set `dry-run` to `false` only from the default branch.
 - Manual DataMiner SDK bumps must update both `$DATAMINER_SDK_VERSION` in `update-global-json-sdks/update-global-json-sdks.ps1` and the matching expected `version=...` in the `update-global-json-sdks` job of `Test composite actions.yml`.
 - Keep the updater script's target patterns synchronized if either assignment format or location changes. A missing, duplicate, or mismatched assignment must fail closed instead of partially updating files.
+- `Upgrade agentic workflows.yml` is the normal path for upgrading compiled agentic workflows (gh-aw compiler, `github/gh-aw-actions/*`, engine, containers, third-party and composite action pins). It maintains one PR from `automation/upgrade-agentic-workflows` and only proposes `.github/workflows/*.md`, `*.lock.yml`, `.github/aw/**` and `.github/dependabot.yml`; keep its `add-paths` aligned with `ALLOWED_PATHS` in `.github/scripts/upgrade_agentic_workflows.py`.
 
 ### Partitioned build ordering
 
@@ -122,6 +123,7 @@ Do not duplicate this migration logic in other workflows; extend the existing mi
 - Interpolating `${{ inputs.* }}` or `${{ github.* }}` inside `.ps1` / `.sh` scripts invoked by composite actions.
 - Passing secrets through `with:`.
 - Echoing secrets to stdout.
+- Hand-editing a compiled agentic workflow (`*.lock.yml`), including bumping its `github/gh-aw-actions/*` or other action pins. The pins and generated steps are version-locked to the gh-aw compiler recorded in the lock; edit the Markdown source and run `gh aw compile --strict` with that version, or let `Upgrade agentic workflows.yml` upgrade it. `Test agentic workflows.yml` fails on any drift.
 
 ## Org-level Copilot agent
 

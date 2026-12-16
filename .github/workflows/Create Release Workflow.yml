@@ -1,0 +1,44 @@
+name: Create release from tag
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Existing stable version tag to release. Defaults to the tag that triggered the caller workflow.
+        required: false
+        type: string
+        default: ''
+
+jobs:
+  create-release:
+    name: Create missing release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: create-release-${{ github.repository }}-${{ inputs.tag || github.ref_name }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - name: Reject unsafe trigger
+        uses: SkylineCommunications/_ReusableWorkflows/.github/actions/guard-trigger@main
+
+      - name: Checkout trusted release implementation
+        uses: actions/checkout@v7
+        with:
+          repository: SkylineCommunications/_ReusableWorkflows
+          ref: main
+          path: _workflow
+          persist-credentials: false
+
+      - name: Create release when missing
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_INPUT: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 _workflow/.github/scripts/create_release.py \
+            --event "$GITHUB_EVENT_PATH" \
+            --repository "$GITHUB_REPOSITORY" \
+            --tag "$TAG_INPUT"

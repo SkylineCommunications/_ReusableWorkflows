@@ -5,13 +5,15 @@ description: Separate direct reusable-workflow calls from event handoffs, compos
 status: draft
 generated: {by: "process:github-copilot", at: "2026-12-07T07:24:55Z"}
 sources:
-  - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/52d9e25b01f572c3cb627858d15024050d535852/.github/instructions/reusable-workflows.instructions.md
-  - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/52d9e25b01f572c3cb627858d15024050d535852/README.md
-  - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/52d9e25b01f572c3cb627858d15024050d535852/TESTING.md
+  - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/d2e5e1d9437ce9838c553653140c5f8f692d6feb/.github/instructions/reusable-workflows.instructions.md
+  - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/d2e5e1d9437ce9838c553653140c5f8f692d6feb/README.md
+  - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/d2e5e1d9437ce9838c553653140c5f8f692d6feb/TESTING.md
   - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/52d9e25b01f572c3cb627858d15024050d535852/.github/workflows/okf-source-sync.md
   - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/52d9e25b01f572c3cb627858d15024050d535852/.github/workflows/NuGet%20Solution%20Master%20Workflow.yml
   - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/52d9e25b01f572c3cb627858d15024050d535852/.github/workflows/Internal%20NuGet%20Solution%20Master%20Workflow.yml
   - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/52d9e25b01f572c3cb627858d15024050d535852/.github/workflows/DataMiner%20App%20Packages%20Master%20Workflow.yml
+  - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/d2e5e1d9437ce9838c553653140c5f8f692d6feb/.github/workflows/Test%20agentic%20workflows.yml
+  - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/d2e5e1d9437ce9838c553653140c5f8f692d6feb/.github/workflows/Upgrade%20agentic%20workflows.yml
   - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/20259e8a8b815ebd3a24ce46b9ae445f98f8f2e6/.github/workflows/Master%20Workflow.yml
   - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/20259e8a8b815ebd3a24ce46b9ae445f98f8f2e6/.github/actions/unit-tests/action.yml
 ---
@@ -50,6 +52,8 @@ These do not declare `workflow_call`; they are not consumer entry points.
 | [Test Downstream](https://github.com/SkylineCommunications/_ReusableWorkflows/blob/main/.github/workflows/Test%20Downstream.yml) | Coordinates consumer integration runs on maintainer commands or manual dispatch. The [testing guide](https://github.com/SkylineCommunications/_ReusableWorkflows/blob/main/TESTING.md) owns the protocol. |
 | [Test composite actions](https://github.com/SkylineCommunications/_ReusableWorkflows/blob/main/.github/workflows/Test%20composite%20actions.yml) | Smoke-tests the checked-out actions and their outputs, including idempotency where appropriate. |
 | [Test maintenance scripts](https://github.com/SkylineCommunications/_ReusableWorkflows/blob/main/.github/workflows/Test%20maintenance%20scripts.yml) | Runs the Python maintenance-script tests on relevant changes. |
+| [Test agentic workflows](https://github.com/SkylineCommunications/_ReusableWorkflows/blob/main/.github/workflows/Test%20agentic%20workflows.yml) | Recompiles each compiled agentic workflow with the gh-aw version recorded in its lock and fails on any difference. On same-repo, non-Dependabot PRs it also previews [OKF source sync](workflows/okf-source-sync.md) against a merged fixture PR with `preview: true`. Never hand-edit a `*.lock.yml` or its `github/gh-aw-actions/*` pins; regenerate it with the compiler. |
 | [Update managed dependency versions](https://github.com/SkylineCommunications/_ReusableWorkflows/blob/main/.github/workflows/Update%20managed%20dependency%20versions.yml) | Periodically proposes reviewed SDK and installer version bumps; manual runs default to a dry run. |
+| [Upgrade agentic workflows](https://github.com/SkylineCommunications/_ReusableWorkflows/blob/main/.github/workflows/Upgrade%20agentic%20workflows.yml) | Weekly, upgrades compiled agentic workflows to the latest stable gh-aw release and refreshes changed composite action pins, in one review PR. Manual dispatch defaults to a dry run. The [testing guide](https://github.com/SkylineCommunications/_ReusableWorkflows/blob/main/TESTING.md#upgrading-agentic-workflows) describes the script. |
 
 Artifact and job names can be assertions in downstream tests. Treat renaming a published artifact as an interface change even when no `workflow_call` output changes.
