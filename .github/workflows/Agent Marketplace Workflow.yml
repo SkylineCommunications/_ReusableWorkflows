@@ -46,15 +46,13 @@ on:
         type: boolean
         default: false
       confirm:
-        description: 'Set to "publish" on manual workflow_dispatch (with dry_run: false) to open PRs; automatic on release events'
+        description: 'Set to "publish" on manual workflow_dispatch from default branch (with dry_run: false) to open PRs; automatic on release events'
         required: false
         type: string
         default: ''
-      publisher_version:
-        description: 'npm SemVer range/tag for @skylinecommunications/agent-marketplace-publisher'
-        required: false
-        type: string
-        default: '^1.2.0'
+
+env:
+  VERSION_AGENT_MARKETPLACE_PUBLISHER: '1.2.0'
 
 jobs:
   validate_trigger:
@@ -134,7 +132,7 @@ jobs:
           use-oidc: ${{ needs.check_oidc.outputs.use-oidc }}
           secret-names: |
             skylinecommunications-github-token
-            reusable-workflows-token
+            ${{ (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.dry_run != true && inputs.confirm == 'publish') || (github.event_name != 'pull_request' && inputs.manifest_path != '')) && 'reusable-workflows-token' || '' }}
 
       - name: Set up Node.js 24
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -146,9 +144,13 @@ jobs:
         env:
           PKG_TOKEN: ${{ env.SKYLINECOMMUNICATIONS_GITHUB_TOKEN }}
           FALLBACK_TOKEN: ${{ env.REUSABLE_WORKFLOWS_TOKEN }}
-          PUBLISHER_VERSION: ${{ inputs.publisher_version }}
         run: |
           set -euo pipefail
+          if [[ ! "$VERSION_AGENT_MARKETPLACE_PUBLISHER" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Invalid pinned publisher version '$VERSION_AGENT_MARKETPLACE_PUBLISHER'."
+            exit 1
+          fi
+
           NPMRC_FILE="$RUNNER_TEMP/.npmrc-skyline"
           trap 'rm -f "$NPMRC_FILE"' EXIT
 
@@ -156,16 +158,17 @@ jobs:
             local tok="$1"
             [[ -z "$tok" ]] && return 1
             {
+              echo "registry=https://npm.pkg.github.com"
               echo "@skylinecommunications:registry=https://npm.pkg.github.com"
               echo "//npm.pkg.github.com/:_authToken=${tok}"
             } > "$NPMRC_FILE"
-            npm install --global --userconfig "$NPMRC_FILE" --ignore-scripts --no-audit --no-fund \
-              "@skylinecommunications/agent-marketplace-publisher@${PUBLISHER_VERSION}"
+            npm install --global --userconfig "$NPMRC_FILE" --registry "https://npm.pkg.github.com" --ignore-scripts --no-audit --no-fund \
+              "@skylinecommunications/agent-marketplace-publisher@${VERSION_AGENT_MARKETPLACE_PUBLISHER}"
           }
 
           if ! install_with_token "${PKG_TOKEN:-}"; then
             if ! install_with_token "${FALLBACK_TOKEN:-}"; then
-              echo "::error title=Publisher install failed::Could not install @skylinecommunications/agent-marketplace-publisher@${PUBLISHER_VERSION} from GitHub Packages."
+              echo "::error title=Publisher install failed::Could not install @skylinecommunications/agent-marketplace-publisher@${VERSION_AGENT_MARKETPLACE_PUBLISHER} from GitHub Packages."
               exit 1
             fi
           fi
@@ -176,10 +179,11 @@ jobs:
         id: stage
         shell: bash
         env:
-          GH_TOKEN: ${{ env.REUSABLE_WORKFLOWS_TOKEN }}
+          GH_TOKEN: ${{ env.REUSABLE_WORKFLOWS_TOKEN || github.token }}
           EVENT_NAME: ${{ github.event_name }}
           CALLER_REPO: ${{ github.repository }}
           REF_NAME: ${{ github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           MANIFEST_REL: ${{ inputs.manifest_path }}
           EXT_REL: ${{ inputs.external_plugins_path }}
           PLUGINS_INPUT: ${{ inputs.plugins }}
@@ -191,17 +195,47 @@ jobs:
         run: |
           set -euo pipefail
 
+          if [[ -n "$VERSION_OVERRIDE" ]] && [[ ! "${VERSION_OVERRIDE#v}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[-a-zA-Z0-9.]+)?$ ]]; then
+            echo "::error::Invalid version_override '$VERSION_OVERRIDE'. Expected a valid SemVer."
+            exit 1
+          fi
+
           SHOULD_PUBLISH="false"
-          if [[ "$DRY_RUN" != "true" ]] && [[ "$EVENT_NAME" == "release" || "$CONFIRM_INPUT" == "publish" ]]; then
-            SHOULD_PUBLISH="true"
+          if [[ "$DRY_RUN" != "true" ]]; then
+            if [[ "$EVENT_NAME" == "release" ]]; then
+              SHOULD_PUBLISH="true"
+            elif [[ "$EVENT_NAME" == "workflow_dispatch" && "$CONFIRM_INPUT" == "publish" ]]; then
+              if [[ "$REF_NAME" != "$DEFAULT_BRANCH" ]]; then
+                echo "::error title=Untrusted dispatch ref::Non-dry-run publish dispatches must run from the repository default branch ('$DEFAULT_BRANCH')."
+                exit 1
+              fi
+              SHOULD_PUBLISH="true"
+            fi
           fi
 
           COMMIT_SHA="$(git -C "$GITHUB_WORKSPACE/source-repo" rev-parse HEAD)"
           RELEASE_REF="${VERSION_OVERRIDE:-$REF_NAME}"
 
           if [[ -n "$MANIFEST_REL" ]]; then
-            # Multi-plugin marketplace mode (Skyline-AI)
+            # Multi-plugin marketplace mode (Skyline-AI only)
             MODE="marketplace"
+            if [[ "$CALLER_REPO" != "SkylineCommunications/Skyline-AI" ]]; then
+              echo "::error::Multi-plugin manifest_path mode is restricted to SkylineCommunications/Skyline-AI."
+              exit 1
+            fi
+            if [[ "$MANIFEST_REL" == /* || "$MANIFEST_REL" == *".."* || ! "$MANIFEST_REL" =~ ^[A-Za-z0-9_./-]+$ ]]; then
+              echo "::error::Invalid manifest_path '$MANIFEST_REL'."
+              exit 1
+            fi
+            if [[ -n "$EXT_REL" ]] && [[ "$EXT_REL" == /* || "$EXT_REL" == *".."* || ! "$EXT_REL" =~ ^[A-Za-z0-9_./-]+$ ]]; then
+              echo "::error::Invalid external_plugins_path '$EXT_REL'."
+              exit 1
+            fi
+            if [[ ! "$PLUGINS_INPUT" =~ ^[a-z0-9,_-]+$ ]]; then
+              echo "::error::Invalid plugins selector '$PLUGINS_INPUT'."
+              exit 1
+            fi
+
             MANIFEST_FILE="$GITHUB_WORKSPACE/source-repo/$MANIFEST_REL"
             if [[ ! -f "$MANIFEST_FILE" ]]; then
               echo "::error::Manifest file not found: '$MANIFEST_REL'."
@@ -210,6 +244,14 @@ jobs:
 
             TARGET_REPO="$(jq -r '.target.repository' "$MANIFEST_FILE")"
             TARGET_BRANCH="$(jq -r '.target.defaultBranch' "$MANIFEST_FILE")"
+            case "$TARGET_REPO" in
+              SkylineCommunications/agent-marketplace-internal|SkylineCommunications/agent-marketplace) ;;
+              *)
+                echo "::error::Unsupported target.repository '$TARGET_REPO' in '$MANIFEST_REL'."
+                exit 1
+                ;;
+            esac
+
             TARGET_INTERNAL="false"
             TARGET_EXTERNAL="false"
             UPLOAD_INTERNAL="false"
@@ -283,6 +325,11 @@ jobs:
             fi
 
             PLUGIN_ID="$(jq -r '.name // empty' "$PLUGIN_JSON")"
+            if [[ ! "$PLUGIN_ID" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
+              echo "::error::Invalid plugin.json name '$PLUGIN_ID'. Expected kebab-case identifier."
+              exit 1
+            fi
+
             MANIFEST_VERSION="$(jq -r '.version // empty' "$PLUGIN_JSON")"
             VERSION="$MANIFEST_VERSION"
             if [[ -n "$VERSION_OVERRIDE" ]]; then
@@ -427,9 +474,13 @@ jobs:
         env:
           PKG_TOKEN: ${{ env.SKYLINECOMMUNICATIONS_GITHUB_TOKEN }}
           FALLBACK_TOKEN: ${{ env.REUSABLE_WORKFLOWS_TOKEN }}
-          PUBLISHER_VERSION: ${{ inputs.publisher_version }}
         run: |
           set -euo pipefail
+          if [[ ! "$VERSION_AGENT_MARKETPLACE_PUBLISHER" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Invalid pinned publisher version '$VERSION_AGENT_MARKETPLACE_PUBLISHER'."
+            exit 1
+          fi
+
           NPMRC_FILE="$RUNNER_TEMP/.npmrc-skyline"
           trap 'rm -f "$NPMRC_FILE"' EXIT
 
@@ -437,11 +488,12 @@ jobs:
             local tok="$1"
             [[ -z "$tok" ]] && return 1
             {
+              echo "registry=https://npm.pkg.github.com"
               echo "@skylinecommunications:registry=https://npm.pkg.github.com"
               echo "//npm.pkg.github.com/:_authToken=${tok}"
             } > "$NPMRC_FILE"
-            npm install --global --userconfig "$NPMRC_FILE" --ignore-scripts --no-audit --no-fund \
-              "@skylinecommunications/agent-marketplace-publisher@${PUBLISHER_VERSION}"
+            npm install --global --userconfig "$NPMRC_FILE" --registry "https://npm.pkg.github.com" --ignore-scripts --no-audit --no-fund \
+              "@skylinecommunications/agent-marketplace-publisher@${VERSION_AGENT_MARKETPLACE_PUBLISHER}"
           }
 
           if ! install_with_token "${PKG_TOKEN:-}"; then
@@ -555,9 +607,13 @@ jobs:
         env:
           PKG_TOKEN: ${{ env.SKYLINECOMMUNICATIONS_GITHUB_TOKEN }}
           FALLBACK_TOKEN: ${{ env.REUSABLE_WORKFLOWS_TOKEN }}
-          PUBLISHER_VERSION: ${{ inputs.publisher_version }}
         run: |
           set -euo pipefail
+          if [[ ! "$VERSION_AGENT_MARKETPLACE_PUBLISHER" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Invalid pinned publisher version '$VERSION_AGENT_MARKETPLACE_PUBLISHER'."
+            exit 1
+          fi
+
           NPMRC_FILE="$RUNNER_TEMP/.npmrc-skyline"
           trap 'rm -f "$NPMRC_FILE"' EXIT
 
@@ -565,11 +621,12 @@ jobs:
             local tok="$1"
             [[ -z "$tok" ]] && return 1
             {
+              echo "registry=https://npm.pkg.github.com"
               echo "@skylinecommunications:registry=https://npm.pkg.github.com"
               echo "//npm.pkg.github.com/:_authToken=${tok}"
             } > "$NPMRC_FILE"
-            npm install --global --userconfig "$NPMRC_FILE" --ignore-scripts --no-audit --no-fund \
-              "@skylinecommunications/agent-marketplace-publisher@${PUBLISHER_VERSION}"
+            npm install --global --userconfig "$NPMRC_FILE" --registry "https://npm.pkg.github.com" --ignore-scripts --no-audit --no-fund \
+              "@skylinecommunications/agent-marketplace-publisher@${VERSION_AGENT_MARKETPLACE_PUBLISHER}"
           }
 
           if ! install_with_token "${PKG_TOKEN:-}"; then
@@ -618,7 +675,7 @@ jobs:
               --package-dir "$RUNNER_TEMP/stage-internal" \
               --market internal
 
-            UNEXPECTED_PLUGIN_DIFFS="$(git status --porcelain -- plugins | awk '{print $NF}' | grep -v "^plugins/${PLUGIN_ID}/" || true)"
+            UNEXPECTED_PLUGIN_DIFFS="$(git status --porcelain -- plugins | awk '{print $NF}' | grep -v -F "plugins/${PLUGIN_ID}/" || true)"
             if [[ -n "$UNEXPECTED_PLUGIN_DIFFS" ]]; then
               echo "::error::Unexpected modifications outside plugins/${PLUGIN_ID}/: $UNEXPECTED_PLUGIN_DIFFS"
               exit 1
@@ -717,9 +774,13 @@ jobs:
         env:
           PKG_TOKEN: ${{ env.SKYLINECOMMUNICATIONS_GITHUB_TOKEN }}
           FALLBACK_TOKEN: ${{ env.REUSABLE_WORKFLOWS_TOKEN }}
-          PUBLISHER_VERSION: ${{ inputs.publisher_version }}
         run: |
           set -euo pipefail
+          if [[ ! "$VERSION_AGENT_MARKETPLACE_PUBLISHER" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Invalid pinned publisher version '$VERSION_AGENT_MARKETPLACE_PUBLISHER'."
+            exit 1
+          fi
+
           NPMRC_FILE="$RUNNER_TEMP/.npmrc-skyline"
           trap 'rm -f "$NPMRC_FILE"' EXIT
 
@@ -727,11 +788,12 @@ jobs:
             local tok="$1"
             [[ -z "$tok" ]] && return 1
             {
+              echo "registry=https://npm.pkg.github.com"
               echo "@skylinecommunications:registry=https://npm.pkg.github.com"
               echo "//npm.pkg.github.com/:_authToken=${tok}"
             } > "$NPMRC_FILE"
-            npm install --global --userconfig "$NPMRC_FILE" --ignore-scripts --no-audit --no-fund \
-              "@skylinecommunications/agent-marketplace-publisher@${PUBLISHER_VERSION}"
+            npm install --global --userconfig "$NPMRC_FILE" --registry "https://npm.pkg.github.com" --ignore-scripts --no-audit --no-fund \
+              "@skylinecommunications/agent-marketplace-publisher@${VERSION_AGENT_MARKETPLACE_PUBLISHER}"
           }
 
           if ! install_with_token "${PKG_TOKEN:-}"; then
@@ -780,7 +842,7 @@ jobs:
               --package-dir "$RUNNER_TEMP/stage-external" \
               --market external
 
-            UNEXPECTED_PLUGIN_DIFFS="$(git status --porcelain -- plugins | awk '{print $NF}' | grep -v "^plugins/${PLUGIN_ID}/" || true)"
+            UNEXPECTED_PLUGIN_DIFFS="$(git status --porcelain -- plugins | awk '{print $NF}' | grep -v -F "plugins/${PLUGIN_ID}/" || true)"
             if [[ -n "$UNEXPECTED_PLUGIN_DIFFS" ]]; then
               echo "::error::Unexpected modifications outside plugins/${PLUGIN_ID}/: $UNEXPECTED_PLUGIN_DIFFS"
               exit 1
