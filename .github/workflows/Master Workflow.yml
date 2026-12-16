@@ -309,12 +309,20 @@ jobs:
       # append to it ($(DefineConstants);TRACE;NETx_y) so they still get the constants,
       # while a project that sets its own DefineConstants keeps its value.
       DefineConstants: DCFv1;DBInfo;ALARM_SQUASHING
+      # Single switch for every SonarCloud step. Skyline-managed organizations no longer
+      # use SonarCloud, so analysis is skipped there even when a project name is provided.
+      RUN_SONARCLOUD: ${{ github.actor != 'dependabot[bot]' && inputs.sonarcloud-project-name != '' && needs.check_oidc.outputs.is-fork != 'true' && needs.check_oidc.outputs.is-skyline-managed != 'true' }}
     defaults:
       run:
         shell: bash
     steps:
       - name: Enable long paths
         run: git config --global core.longpaths true
+
+      - name: Warn about obsolete SonarCloud input
+        if: needs.check_oidc.outputs.is-skyline-managed == 'true' && inputs.sonarcloud-project-name != ''
+        run: echo "::warning title=SonarCloud analysis skipped::SonarCloud analysis is skipped for repositories in Skyline-managed organizations. The input 'sonarcloud-project-name' can be safely removed from the calling workflow."
+        shell: bash
 
       - parallel:
           - name: Azure Login
@@ -339,7 +347,7 @@ jobs:
           use-oidc: ${{ needs.check_oidc.outputs.use-oidc }}
           secret-names: |
             azure-token
-            sonar-token
+            ${{ needs.check_oidc.outputs.is-skyline-managed != 'true' && 'sonar-token' || '' }}
             skylinecommunications-github-token
             skylinecommunicationscore-github-token
             ${{ needs.discover_projects.outputs.has-dataminer-projects == 'true' && 'dataminer-token' || '' }}
@@ -362,7 +370,7 @@ jobs:
           dataminer-token: ${{ env.DATAMINER_TOKEN }}
           repository: ${{ github.repository }}
           has-dataminer-projects: ${{ needs.discover_projects.outputs.has-dataminer-projects }}
-          check-sonar: ${{ github.actor != 'dependabot[bot]' && inputs.sonarcloud-project-name != '' && needs.check_oidc.outputs.is-fork != 'true' }}
+          check-sonar: ${{ env.RUN_SONARCLOUD }}
           check-dataminer: ${{ github.ref_type == 'tag' && needs.discover_projects.outputs.has-dataminer-projects == 'true' }}
       
       # Skyline-managed repos register BOTH organizations' GitHub Packages feeds
@@ -386,12 +394,9 @@ jobs:
 
       - name: Install .NET tools
         env:
-          GH_ACTOR: ${{ github.actor }}
           HAS_DM_PROJECTS: ${{ needs.discover_projects.outputs.has-dataminer-projects }}
-          SONAR_PROJECT_NAME: ${{ inputs.sonarcloud-project-name }}
-          IS_FORK: ${{ needs.check_oidc.outputs.is-fork }}
         run: |
-          if [[ "$GH_ACTOR" != "dependabot[bot]" ]] && [[ -n "$SONAR_PROJECT_NAME" ]] && [[ "$IS_FORK" != "true" ]]; then
+          if [[ "$RUN_SONARCLOUD" == "true" ]]; then
             dotnet tool install dotnet-sonarscanner --global
           fi
 
@@ -449,18 +454,18 @@ jobs:
         shell: bash
 
       # ──────────────────────────────────────────────────────────────
-      # B. SonarCloud analysis (skipped for Dependabot)
+      # B. SonarCloud analysis (skipped for Dependabot, forks and Skyline-managed organizations)
       # ──────────────────────────────────────────────────────────────
 
       - name: Prepare SonarCloud Variables
-        if: github.actor != 'dependabot[bot]' && inputs.sonarcloud-project-name != '' && needs.check_oidc.outputs.is-fork != 'true'
+        if: env.RUN_SONARCLOUD == 'true'
         id: prepSonarCloudVar
         env:
           OWNER: ${{ github.repository_owner }}
         run: echo "lowerCaseOwner=${OWNER,,}" >> "$GITHUB_ENV"
 
       - name: Get SonarCloud Status
-        if: github.actor != 'dependabot[bot]' && inputs.sonarcloud-project-name != '' && needs.check_oidc.outputs.is-fork != 'true'
+        if: env.RUN_SONARCLOUD == 'true'
         id: get-sonarcloud-status
         uses: SkylineCommunications/_ReusableWorkflows/.github/actions/sonarcloud-status@main
         with:
@@ -470,7 +475,7 @@ jobs:
           repository: ${{ github.repository }}
 
       - name: Trigger Initial Analysis
-        if: github.actor != 'dependabot[bot]' && inputs.sonarcloud-project-name != '' && needs.check_oidc.outputs.is-fork != 'true' && steps.get-sonarcloud-status.outputs.needs-initial-analysis == 'true'
+        if: env.RUN_SONARCLOUD == 'true' && steps.get-sonarcloud-status.outputs.needs-initial-analysis == 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SONAR_PROJECT_NAME: ${{ inputs.sonarcloud-project-name }}
@@ -495,7 +500,7 @@ jobs:
         continue-on-error: true
 
       - name: Start Analysis
-        if: github.actor != 'dependabot[bot]' && inputs.sonarcloud-project-name != '' && needs.check_oidc.outputs.is-fork != 'true'
+        if: env.RUN_SONARCLOUD == 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SONAR_PROJECT_NAME: ${{ inputs.sonarcloud-project-name }}
@@ -554,7 +559,7 @@ jobs:
           configuration: ${{ inputs.configuration }}
 
       - name: Stop Analysis
-        if: github.actor != 'dependabot[bot]' && inputs.sonarcloud-project-name != '' && needs.check_oidc.outputs.is-fork != 'true'
+        if: env.RUN_SONARCLOUD == 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MSYS_NO_PATHCONV: '1'
@@ -563,7 +568,7 @@ jobs:
         continue-on-error: true
 
       - name: SonarCloud Quality Gate check
-        if: github.actor != 'dependabot[bot]' && inputs.sonarcloud-project-name != '' && needs.check_oidc.outputs.is-fork != 'true'
+        if: env.RUN_SONARCLOUD == 'true'
         id: sonarcloud-quality-gate-check
         uses: sonarsource/sonarqube-quality-gate-action@7a5fffe8e523c40e0c740b6bc2712ab503e52efa
         with:
@@ -577,9 +582,10 @@ jobs:
         uses: SkylineCommunications/_ReusableWorkflows/.github/actions/quality-gate-summary@main
         with:
           unit-tests-outcome: ${{ steps.unit-tests.outcome }}
-          sonar-outcome: ${{ inputs.sonarcloud-project-name != '' && needs.check_oidc.outputs.is-fork != 'true' && steps.sonarcloud-quality-gate-check.outcome || '' }}
-          sonar-status: ${{ inputs.sonarcloud-project-name != '' && needs.check_oidc.outputs.is-fork != 'true' && steps.sonarcloud-quality-gate-check.outputs.quality-gate-status || '' }}
-          sonarcloud-project-name: ${{ github.actor != 'dependabot[bot]' && needs.check_oidc.outputs.is-fork != 'true' && inputs.sonarcloud-project-name || '' }}
+          # Dependabot keeps its (skipped) SonarCloud row; Skyline-managed organizations omit it.
+          sonar-outcome: ${{ inputs.sonarcloud-project-name != '' && needs.check_oidc.outputs.is-fork != 'true' && needs.check_oidc.outputs.is-skyline-managed != 'true' && steps.sonarcloud-quality-gate-check.outcome || '' }}
+          sonar-status: ${{ inputs.sonarcloud-project-name != '' && needs.check_oidc.outputs.is-fork != 'true' && needs.check_oidc.outputs.is-skyline-managed != 'true' && steps.sonarcloud-quality-gate-check.outputs.quality-gate-status || '' }}
+          sonarcloud-project-name: ${{ env.RUN_SONARCLOUD == 'true' && inputs.sonarcloud-project-name || '' }}
           dependabot-bypass: ${{ github.actor == 'dependabot[bot]' }}
           post-pr-comment: ${{ needs.check_oidc.outputs.is-fork != 'true' }}
 
