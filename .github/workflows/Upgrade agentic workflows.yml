@@ -32,7 +32,7 @@ jobs:
       contents: read
     steps:
       - name: Validate trigger
-        uses: SkylineCommunications/_ReusableWorkflows/.github/actions/guard-trigger@main
+        uses: SkylineCommunications/_ReusableWorkflows/.github/actions/guard-trigger@test-pr-226
 
   dry_run:
     name: Upgrade agentic workflows (dry run)
@@ -106,7 +106,7 @@ jobs:
       - name: Resolve OIDC parameters
         if: steps.upgrade.outputs.changed == 'true'
         id: oidc
-        uses: SkylineCommunications/_ReusableWorkflows/.github/actions/resolve-oidc@main
+        uses: SkylineCommunications/_ReusableWorkflows/.github/actions/resolve-oidc@test-pr-226
         with:
           repository-owner: ${{ github.repository_owner }}
 
@@ -127,7 +127,7 @@ jobs:
 
       - name: Load pull request token
         if: steps.upgrade.outputs.changed == 'true' && steps.oidc.outputs.use-oidc == 'true'
-        uses: SkylineCommunications/_ReusableWorkflows/.github/actions/load-secrets@main
+        uses: SkylineCommunications/_ReusableWorkflows/.github/actions/load-secrets@test-pr-226
         with:
           use-oidc: 'true'
           secret-names: reusable-workflows-token

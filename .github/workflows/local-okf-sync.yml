@@ -18,7 +18,7 @@ jobs:
       source-pr: ${{ steps.select.outputs.source-pr }}
     steps:
       - name: Guard trigger
-        uses: SkylineCommunications/_ReusableWorkflows/.github/actions/guard-trigger@main
+        uses: SkylineCommunications/_ReusableWorkflows/.github/actions/guard-trigger@test-pr-226
 
       - name: Select merged PR
         id: select
