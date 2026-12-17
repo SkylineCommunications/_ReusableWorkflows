@@ -46,7 +46,7 @@ on:
         type: boolean
         default: false
       confirm:
-        description: 'Set to "publish" on manual workflow_dispatch from default branch (with dry_run: false) to open PRs; automatic on release events'
+        description: 'Set to "publish" on manual workflow_dispatch from refs/heads/<default branch> (with dry_run: false) to open PRs; automatic on "published" release events'
         required: false
         type: string
         default: ''
@@ -92,12 +92,13 @@ jobs:
     permissions:
       contents: read
       id-token: write
+      packages: read
     env:
       SKYLINECOMMUNICATIONS_GITHUB_TOKEN: ''
       REUSABLE_WORKFLOWS_TOKEN: ''
     outputs:
       mode: ${{ steps.stage.outputs.mode }}
-      should_publish: ${{ steps.stage.outputs.should_publish }}
+      should_publish: ${{ steps.gate.outputs.should_publish }}
       plugin_id: ${{ steps.stage.outputs.plugin_id }}
       version: ${{ steps.stage.outputs.version }}
       commit_sha: ${{ steps.stage.outputs.commit_sha }}
@@ -111,6 +112,70 @@ jobs:
       - name: Enable Git long paths
         shell: bash
         run: git config --global core.longpaths true
+
+      - name: Resolve publication trust
+        id: gate
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_ACTION: ${{ github.event.action }}
+          GIT_REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          CALLER_REPO: ${{ github.repository }}
+          MANIFEST_REL: ${{ inputs.manifest_path }}
+          VERSION_OVERRIDE: ${{ inputs.version_override }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          CONFIRM_INPUT: ${{ inputs.confirm }}
+        run: |
+          set -euo pipefail
+
+          SEMVER_NUM='(0|[1-9][0-9]*)'
+          SEMVER_PRE_ID='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+          SEMVER_BUILD_ID='[0-9A-Za-z-]+'
+          SEMVER_RE="^${SEMVER_NUM}\.${SEMVER_NUM}\.${SEMVER_NUM}(-${SEMVER_PRE_ID}(\.${SEMVER_PRE_ID})*)?(\+${SEMVER_BUILD_ID}(\.${SEMVER_BUILD_ID})*)?$"
+          if [[ -n "$VERSION_OVERRIDE" ]] && [[ ! "${VERSION_OVERRIDE#v}" =~ $SEMVER_RE ]]; then
+            echo "::error::Invalid version_override '$VERSION_OVERRIDE'. Expected a valid SemVer 2.0.0 version, optionally prefixed with 'v'."
+            exit 1
+          fi
+
+          DEFAULT_REF=""
+          if [[ -n "$DEFAULT_BRANCH" ]]; then
+            DEFAULT_REF="refs/heads/$DEFAULT_BRANCH"
+          fi
+
+          SHOULD_PUBLISH="false"
+          if [[ "$DRY_RUN" != "true" ]]; then
+            if [[ "$EVENT_NAME" == "release" ]]; then
+              if [[ "$EVENT_ACTION" == "published" ]]; then
+                SHOULD_PUBLISH="true"
+              else
+                echo "::notice title=Validation only::Release action '$EVENT_ACTION' does not publish. Only 'published' release events open marketplace PRs."
+              fi
+            elif [[ "$EVENT_NAME" == "workflow_dispatch" && "$CONFIRM_INPUT" == "publish" ]]; then
+              if [[ -z "$DEFAULT_REF" || "$GIT_REF" != "$DEFAULT_REF" ]]; then
+                echo "::error title=Untrusted dispatch ref::Non-dry-run publish dispatches must run from the repository default branch ('${DEFAULT_REF:-unknown}'), not '$GIT_REF'."
+                exit 1
+              fi
+              SHOULD_PUBLISH="true"
+            fi
+          fi
+
+          # The org-owner PAT is only needed here to clone the private baseline marketplace and pinned
+          # external repositories in Skyline-AI multi-plugin mode. Restrict it to publication runs and to
+          # reviewed default-branch content; every other validation run uses the read-only github.token.
+          LOAD_PUBLISHER_PAT="false"
+          if [[ -n "$MANIFEST_REL" && "$CALLER_REPO" == "SkylineCommunications/Skyline-AI" ]]; then
+            if [[ "$SHOULD_PUBLISH" == "true" ]]; then
+              LOAD_PUBLISHER_PAT="true"
+            elif [[ ( "$EVENT_NAME" == "push" || "$EVENT_NAME" == "workflow_dispatch" ) && -n "$DEFAULT_REF" && "$GIT_REF" == "$DEFAULT_REF" ]]; then
+              LOAD_PUBLISHER_PAT="true"
+            fi
+          fi
+
+          {
+            echo "should_publish=$SHOULD_PUBLISH"
+            echo "load_publisher_pat=$LOAD_PUBLISHER_PAT"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Checkout caller repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -132,7 +197,7 @@ jobs:
           use-oidc: ${{ needs.check_oidc.outputs.use-oidc }}
           secret-names: |
             skylinecommunications-github-token
-            ${{ (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.dry_run != true && inputs.confirm == 'publish') || (github.event_name != 'pull_request' && inputs.manifest_path != '')) && 'reusable-workflows-token' || '' }}
+            ${{ steps.gate.outputs.load_publisher_pat == 'true' && 'reusable-workflows-token' || '' }}
 
       - name: Set up Node.js 24
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -144,6 +209,7 @@ jobs:
         env:
           PKG_TOKEN: ${{ env.SKYLINECOMMUNICATIONS_GITHUB_TOKEN }}
           FALLBACK_TOKEN: ${{ env.REUSABLE_WORKFLOWS_TOKEN }}
+          GITHUB_TOKEN_FALLBACK: ${{ github.token }}
         run: |
           set -euo pipefail
           if [[ ! "$VERSION_AGENT_MARKETPLACE_PUBLISHER" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
@@ -168,8 +234,12 @@ jobs:
 
           if ! install_with_token "${PKG_TOKEN:-}"; then
             if ! install_with_token "${FALLBACK_TOKEN:-}"; then
-              echo "::error title=Publisher install failed::Could not install @skylinecommunications/agent-marketplace-publisher@${VERSION_AGENT_MARKETPLACE_PUBLISHER} from GitHub Packages."
-              exit 1
+              # Read-only fallback (e.g. fork PRs, where Key Vault is unavailable). Requires the package to grant
+              # this repository read access under "Manage Actions access".
+              if ! install_with_token "${GITHUB_TOKEN_FALLBACK:-}"; then
+                echo "::error title=Publisher install failed::Could not install @skylinecommunications/agent-marketplace-publisher@${VERSION_AGENT_MARKETPLACE_PUBLISHER} from GitHub Packages. For fork pull requests, the package must grant '${GITHUB_REPOSITORY}' read access under 'Manage Actions access'."
+                exit 1
+              fi
             fi
           fi
 
@@ -183,35 +253,15 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           CALLER_REPO: ${{ github.repository }}
           REF_NAME: ${{ github.ref_name }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           MANIFEST_REL: ${{ inputs.manifest_path }}
           EXT_REL: ${{ inputs.external_plugins_path }}
           PLUGINS_INPUT: ${{ inputs.plugins }}
           MARKETPLACES: ${{ inputs.marketplaces }}
           INCLUDE_IN_ALL: ${{ inputs.include_in_skyline_all }}
           VERSION_OVERRIDE: ${{ inputs.version_override }}
-          DRY_RUN: ${{ inputs.dry_run }}
-          CONFIRM_INPUT: ${{ inputs.confirm }}
+          SHOULD_PUBLISH: ${{ steps.gate.outputs.should_publish }}
         run: |
           set -euo pipefail
-
-          if [[ -n "$VERSION_OVERRIDE" ]] && [[ ! "${VERSION_OVERRIDE#v}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[-a-zA-Z0-9.]+)?$ ]]; then
-            echo "::error::Invalid version_override '$VERSION_OVERRIDE'. Expected a valid SemVer."
-            exit 1
-          fi
-
-          SHOULD_PUBLISH="false"
-          if [[ "$DRY_RUN" != "true" ]]; then
-            if [[ "$EVENT_NAME" == "release" ]]; then
-              SHOULD_PUBLISH="true"
-            elif [[ "$EVENT_NAME" == "workflow_dispatch" && "$CONFIRM_INPUT" == "publish" ]]; then
-              if [[ "$REF_NAME" != "$DEFAULT_BRANCH" ]]; then
-                echo "::error title=Untrusted dispatch ref::Non-dry-run publish dispatches must run from the repository default branch ('$DEFAULT_BRANCH')."
-                exit 1
-              fi
-              SHOULD_PUBLISH="true"
-            fi
-          fi
 
           COMMIT_SHA="$(git -C "$GITHUB_WORKSPACE/source-repo" rev-parse HEAD)"
           RELEASE_REF="${VERSION_OVERRIDE:-$REF_NAME}"
@@ -240,6 +290,15 @@ jobs:
             if [[ ! -f "$MANIFEST_FILE" ]]; then
               echo "::error::Manifest file not found: '$MANIFEST_REL'."
               exit 1
+            fi
+
+            EXT_FILE=""
+            if [[ -n "$EXT_REL" ]]; then
+              EXT_FILE="$GITHUB_WORKSPACE/source-repo/$EXT_REL"
+              if [[ ! -f "$EXT_FILE" ]]; then
+                echo "::error::External plugins file not found: '$EXT_REL'. Omit external_plugins_path to build without pinned external plugins."
+                exit 1
+              fi
             fi
 
             TARGET_REPO="$(jq -r '.target.repository' "$MANIFEST_FILE")"
@@ -275,6 +334,8 @@ jobs:
             rm -rf "$BASELINE_DIR"
             if gh repo clone "$TARGET_REPO" "$BASELINE_DIR" -- --depth=1 --branch "$TARGET_BRANCH" 2>/dev/null; then
               echo "Cloned baseline marketplace $TARGET_REPO@$TARGET_BRANCH"
+            else
+              echo "::notice title=No baseline marketplace::Could not clone $TARGET_REPO@$TARGET_BRANCH with the available token; building without --baseline-marketplace."
             fi
 
             args=(
@@ -287,8 +348,8 @@ jobs:
             if [[ -d "$BASELINE_DIR" ]]; then
               args+=(--baseline-marketplace "$BASELINE_DIR")
             fi
-            if [[ -n "$EXT_REL" && -f "$GITHUB_WORKSPACE/source-repo/$EXT_REL" ]]; then
-              args+=(--external-plugins "$GITHUB_WORKSPACE/source-repo/$EXT_REL")
+            if [[ -n "$EXT_FILE" ]]; then
+              args+=(--external-plugins "$EXT_FILE")
             fi
             if [[ -n "$VERSION_OVERRIDE" ]]; then
               args+=(--version-override "$VERSION_OVERRIDE")
@@ -399,7 +460,6 @@ jobs:
 
           {
             echo "mode=$MODE"
-            echo "should_publish=$SHOULD_PUBLISH"
             echo "plugin_id=$PLUGIN_ID"
             echo "version=$VERSION"
             echo "commit_sha=$COMMIT_SHA"
@@ -437,6 +497,9 @@ jobs:
     if: needs.build_and_validate.outputs.should_publish == 'true' && needs.build_and_validate.outputs.mode == 'plugin'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    concurrency:
+      group: agent-marketplace-skyline-all-${{ github.repository }}-${{ needs.build_and_validate.outputs.plugin_id }}
+      cancel-in-progress: false
     permissions:
       contents: read
       id-token: write
@@ -569,9 +632,11 @@ jobs:
     if: needs.build_and_validate.outputs.should_publish == 'true' && needs.build_and_validate.outputs.target_internal == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    concurrency:
+      group: agent-marketplace-internal-${{ github.repository }}-${{ needs.build_and_validate.outputs.plugin_id || 'skyline-ai' }}
+      cancel-in-progress: false
     permissions:
       contents: read
-      actions: read
       id-token: write
     env:
       SKYLINECOMMUNICATIONS_GITHUB_TOKEN: ''
@@ -675,9 +740,25 @@ jobs:
               --package-dir "$RUNNER_TEMP/stage-internal" \
               --market internal
 
-            UNEXPECTED_PLUGIN_DIFFS="$(git status --porcelain -- plugins | awk '{print $NF}' | grep -v -F "plugins/${PLUGIN_ID}/" || true)"
-            if [[ -n "$UNEXPECTED_PLUGIN_DIFFS" ]]; then
-              echo "::error::Unexpected modifications outside plugins/${PLUGIN_ID}/: $UNEXPECTED_PLUGIN_DIFFS"
+            # NUL-delimited porcelain output keeps paths with spaces or special characters intact; for
+            # renames/copies the original path follows as a separate record and must be checked as well.
+            STATUS_FILE="$RUNNER_TEMP/plugin-status.z"
+            git status --porcelain=v1 -z --untracked-files=all -- plugins > "$STATUS_FILE"
+            UNEXPECTED_PLUGIN_DIFFS=()
+            while IFS= read -r -d '' entry; do
+              changed_paths=("${entry:3}")
+              if [[ "${entry:0:2}" == *[RC]* ]]; then
+                IFS= read -r -d '' original_path
+                changed_paths+=("$original_path")
+              fi
+              for changed_path in "${changed_paths[@]}"; do
+                if [[ "$changed_path" != "plugins/${PLUGIN_ID}/"* ]]; then
+                  UNEXPECTED_PLUGIN_DIFFS+=("$changed_path")
+                fi
+              done
+            done < "$STATUS_FILE"
+            if (( ${#UNEXPECTED_PLUGIN_DIFFS[@]} > 0 )); then
+              echo "::error::Unexpected modifications outside plugins/${PLUGIN_ID}/: ${UNEXPECTED_PLUGIN_DIFFS[*]}"
               exit 1
             fi
 
@@ -736,9 +817,11 @@ jobs:
     if: needs.build_and_validate.outputs.should_publish == 'true' && needs.build_and_validate.outputs.target_external == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    concurrency:
+      group: agent-marketplace-external-${{ github.repository }}-${{ needs.build_and_validate.outputs.plugin_id || 'skyline-ai' }}
+      cancel-in-progress: false
     permissions:
       contents: read
-      actions: read
       id-token: write
     env:
       SKYLINECOMMUNICATIONS_GITHUB_TOKEN: ''
@@ -842,9 +925,25 @@ jobs:
               --package-dir "$RUNNER_TEMP/stage-external" \
               --market external
 
-            UNEXPECTED_PLUGIN_DIFFS="$(git status --porcelain -- plugins | awk '{print $NF}' | grep -v -F "plugins/${PLUGIN_ID}/" || true)"
-            if [[ -n "$UNEXPECTED_PLUGIN_DIFFS" ]]; then
-              echo "::error::Unexpected modifications outside plugins/${PLUGIN_ID}/: $UNEXPECTED_PLUGIN_DIFFS"
+            # NUL-delimited porcelain output keeps paths with spaces or special characters intact; for
+            # renames/copies the original path follows as a separate record and must be checked as well.
+            STATUS_FILE="$RUNNER_TEMP/plugin-status.z"
+            git status --porcelain=v1 -z --untracked-files=all -- plugins > "$STATUS_FILE"
+            UNEXPECTED_PLUGIN_DIFFS=()
+            while IFS= read -r -d '' entry; do
+              changed_paths=("${entry:3}")
+              if [[ "${entry:0:2}" == *[RC]* ]]; then
+                IFS= read -r -d '' original_path
+                changed_paths+=("$original_path")
+              fi
+              for changed_path in "${changed_paths[@]}"; do
+                if [[ "$changed_path" != "plugins/${PLUGIN_ID}/"* ]]; then
+                  UNEXPECTED_PLUGIN_DIFFS+=("$changed_path")
+                fi
+              done
+            done < "$STATUS_FILE"
+            if (( ${#UNEXPECTED_PLUGIN_DIFFS[@]} > 0 )); then
+              echo "::error::Unexpected modifications outside plugins/${PLUGIN_ID}/: ${UNEXPECTED_PLUGIN_DIFFS[*]}"
               exit 1
             fi
 

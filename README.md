@@ -292,6 +292,46 @@ existing tag-triggered CI caller instead, with `needs: <CI job>` and
 - Master Workflow's Catalog upload uses the release notes only if the release
   exists before that job runs.
 
+### Agent marketplace publishing
+
+`Agent Marketplace Workflow.yml` validates a Skyline AI plugin repository on
+pull requests and pushes, and opens marketplace PRs when a release is
+published. Skyline-managed repositories get OIDC and Key Vault access
+automatically, so callers don't pass secrets:
+
+```yaml
+name: Agent marketplace
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  release:
+    types: [published]
+
+jobs:
+  marketplace:
+    permissions:
+      contents: read
+      id-token: write
+      packages: read
+    uses: SkylineCommunications/_ReusableWorkflows/.github/workflows/Agent Marketplace Workflow.yml@main
+    with:
+      marketplaces: internal
+```
+
+- Only `published` release events open PRs; other release actions only
+  validate. Filter on `types: [published]` to avoid those extra runs.
+- A `workflow_dispatch` with `confirm: publish` and `dry_run: false` must run
+  from the default branch (`refs/heads/<default>`). Tags and other branches
+  are rejected before any secrets are loaded.
+- Fork pull requests have no Key Vault access and install the publisher with
+  `github.token`. The `agent-marketplace-publisher` package must grant the
+  caller repository read access under **Manage Actions access**.
+- Publication jobs for the same destination branch run one at a time instead
+  of racing. The last job to run wins, so check the marketplace PR when
+  releases overlap or an older release is re-run.
+
 ### Example: with OIDC override and catalog identifier mappings
 
 ```yaml
