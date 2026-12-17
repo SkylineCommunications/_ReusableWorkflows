@@ -620,7 +620,8 @@ jobs:
 
           EXISTING_PR="$(gh pr list --repo SkylineCommunications/Skyline-AI --head "$BRANCH" --base main --state open --json number --jq '.[0].number // empty')"
           if [[ -n "$EXISTING_PR" ]]; then
-            gh pr edit "$EXISTING_PR" --repo SkylineCommunications/Skyline-AI --title "$PR_TITLE" --body "$PR_BODY"
+            # REST instead of `gh pr edit`: its GraphQL query reads team reviewer fields, which need read:org.
+            gh api --method PATCH "repos/SkylineCommunications/Skyline-AI/pulls/$EXISTING_PR" -f title="$PR_TITLE" -f body="$PR_BODY" --silent
             echo "Updated existing Skyline-AI PR #$EXISTING_PR"
           else
             gh pr create --repo SkylineCommunications/Skyline-AI --head "$BRANCH" --base main --title "$PR_TITLE" --body "$PR_BODY"
@@ -805,7 +806,8 @@ jobs:
 
           EXISTING_PR="$(gh pr list --repo "$TARGET_REPO" --head "$BRANCH" --base "$TARGET_BRANCH" --state open --json number --jq '.[0].number // empty')"
           if [[ -n "$EXISTING_PR" ]]; then
-            gh pr edit "$EXISTING_PR" --repo "$TARGET_REPO" --title "$PR_TITLE" --body "$PR_BODY"
+            # REST instead of `gh pr edit`: its GraphQL query reads team reviewer fields, which need read:org.
+            gh api --method PATCH "repos/$TARGET_REPO/pulls/$EXISTING_PR" -f title="$PR_TITLE" -f body="$PR_BODY" --silent
             echo "Updated existing PR #$EXISTING_PR on $TARGET_REPO"
           else
             gh pr create --repo "$TARGET_REPO" --head "$BRANCH" --base "$TARGET_BRANCH" --title "$PR_TITLE" --body "$PR_BODY"
@@ -990,7 +992,8 @@ jobs:
 
           EXISTING_PR="$(gh pr list --repo "$TARGET_REPO" --head "$BRANCH" --base "$TARGET_BRANCH" --state open --json number --jq '.[0].number // empty')"
           if [[ -n "$EXISTING_PR" ]]; then
-            gh pr edit "$EXISTING_PR" --repo "$TARGET_REPO" --title "$PR_TITLE" --body "$PR_BODY"
+            # REST instead of `gh pr edit`: its GraphQL query reads team reviewer fields, which need read:org.
+            gh api --method PATCH "repos/$TARGET_REPO/pulls/$EXISTING_PR" -f title="$PR_TITLE" -f body="$PR_BODY" --silent
             echo "Updated existing PR #$EXISTING_PR on $TARGET_REPO"
           else
             gh pr create --repo "$TARGET_REPO" --head "$BRANCH" --base "$TARGET_BRANCH" --title "$PR_TITLE" --body "$PR_BODY"
