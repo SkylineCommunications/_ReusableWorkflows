@@ -8,6 +8,7 @@
 - [Playwright Docker ACR Workflow](playwright-acr.md) - Build and push a .NET live-service test image to ACR. For Skyline repositories only.
 - [Create Prerelease Workflow](create-prerelease.md) - Create a prerelease tag from an admin-reviewed fork PR head for a consumer's release workflow.
 - [Create Release Workflow](create-release.md) - Create a published GitHub release for an existing stable version tag that has no release. It does not build or publish packages.
+- [Agent Marketplace Workflow](agent-marketplace.md) - Validate a Skyline AI plugin or marketplace repository and, on an allowed publish trigger, open surgical PRs on marketplace repositories and the Skyline-AI `skyline-all` tracker.
 
 ## Active supporting workflows
 

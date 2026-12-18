@@ -1,5 +1,9 @@
 # Bundle history
 
+## 2026-12-18
+
+- **Update:** Source-sync for merged PR #226 (`9b046c3`): added the callable [Agent Marketplace](workflows/agent-marketplace.md) workflow to the catalog, with its publication gates, plugin and marketplace modes and `skyline-all` pin; added its entry to the workflow map and calling guide. Content remains draft and unreviewed.
+
 ## 2026-12-16
 
 - **Update:** Source-sync for merged PR #229 (`b100e83`): added the repository-only [Test agentic workflows](workflow-map.md#repository-only-workflows) check and the rule against hand-editing compiled agentic locks to the workflow map; refreshed source references for the calling guide and identity concepts. Content remains draft and unreviewed.
