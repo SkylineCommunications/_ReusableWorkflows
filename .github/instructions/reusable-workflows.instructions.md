@@ -49,9 +49,10 @@ After editing a reusable workflow:
 
 ### Managed dependency versions
 
-- `Update managed dependency versions.yml` is the normal path for updating the listed stable versions of `Skyline.DataMiner.Core.AppPackageInstaller` and `Skyline.DataMiner.Sdk`. It maintains one PR from `automation/update-managed-dependency-versions`; manual dispatch defaults to previewing the validated diff and can set `dry-run` to `false` only from the default branch.
+- `Update managed dependency versions.yml` is the normal path for updating the listed stable versions of `Skyline.DataMiner.Core.AppPackageInstaller` and `Skyline.DataMiner.Sdk`, and the non-deprecated stable version of `@skylinecommunications/agent-marketplace-publisher` (`VERSION_AGENT_MARKETPLACE_PUBLISHER`). It maintains one PR from `automation/update-managed-dependency-versions`; manual dispatch defaults to previewing the validated diff and can set `dry-run` to `false` only from the default branch.
+- The npm publisher check reads GitHub Packages with `skylinecommunications-github-token`, which both jobs load through OIDC before the check. The token reaches the script only through `GITHUB_PACKAGES_TOKEN`; never pass it as a command-line argument. Load `reusable-workflows-token` only after the check reports a change.
 - Manual DataMiner SDK bumps must update both `$DATAMINER_SDK_VERSION` in `update-global-json-sdks/update-global-json-sdks.ps1` and the matching expected `version=...` in the `update-global-json-sdks` job of `Test composite actions.yml`.
-- Keep the updater script's target patterns synchronized if either assignment format or location changes. A missing, duplicate, or mismatched assignment must fail closed instead of partially updating files.
+- Keep the updater script's target patterns synchronized if any assignment format or location changes. A missing, duplicate, or mismatched assignment must fail closed instead of partially updating files.
 - `Upgrade agentic workflows.yml` is the normal path for upgrading compiled agentic workflows (gh-aw compiler, `github/gh-aw-actions/*`, engine, containers, third-party and composite action pins). It maintains one PR from `automation/upgrade-agentic-workflows` and only proposes `.github/workflows/*.md`, `*.lock.yml`, `.github/aw/**` and `.github/dependabot.yml`; keep its `add-paths` aligned with `ALLOWED_PATHS` in `.github/scripts/upgrade_agentic_workflows.py`.
 
 ### Partitioned build ordering

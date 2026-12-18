@@ -5,6 +5,8 @@ import os
 import sys
 import tempfile
 import unittest
+import urllib.error
+import urllib.parse
 from pathlib import Path
 
 
@@ -35,9 +37,16 @@ class ManagedDependencyUpdaterTests(unittest.TestCase):
             / ".github/actions/update-global-json-sdks/update-global-json-sdks.ps1"
         )
         self.test_workflow_path = self.repo_root / ".github/workflows/Test composite actions.yml"
+        self.publisher_workflow_path = (
+            self.repo_root / ".github/workflows/Agent Marketplace Workflow.yml"
+        )
         self.master_path.parent.mkdir(parents=True)
         self.action_script_path.parent.mkdir(parents=True)
         self._write_fixture_versions("4.1.0", "2.5.5", "2.5.5")
+        self.publisher_workflow_path.write_text(
+            "name: Agent Marketplace\n\nenv:\n  VERSION_AGENT_MARKETPLACE_PUBLISHER: '1.2.0'\n",
+            encoding="utf-8",
+        )
 
     def tearDown(self):
         self.temporary_directory.cleanup()
@@ -57,10 +66,14 @@ class ManagedDependencyUpdaterTests(unittest.TestCase):
             encoding="utf-8",
         )
 
-    def _prepare(self, app_version="4.1.0", sdk_version="2.5.5"):
+    def _prepare(self, app_version="4.1.0", sdk_version="2.5.5", publisher_version="1.2.0"):
         return UPDATER.prepare_updates(
             self.repo_root,
-            {"apppackageinstaller": app_version, "dataminer-sdk": sdk_version},
+            {
+                "apppackageinstaller": app_version,
+                "dataminer-sdk": sdk_version,
+                "agent-marketplace-publisher": publisher_version,
+            },
         )
 
     def test_parse_and_compare_numeric_versions(self):
@@ -133,12 +146,123 @@ class ManagedDependencyUpdaterTests(unittest.TestCase):
                 with self.assertRaises(UPDATER.UpdateError):
                     UPDATER.fetch_latest_stable("Skyline.DataMiner.Sdk", opener=opener)
 
+    def test_fetch_latest_stable_npm_uses_scoped_url_auth_and_skips_unstable_versions(self):
+        package = "@skylinecommunications/agent-marketplace-publisher"
+        payload = {
+            "name": package,
+            "dist-tags": {"latest": "1.4.0-rc.1"},
+            "versions": {
+                "1.2.0": {"version": "1.2.0"},
+                "1.10.0": {"version": "1.10.0"},
+                "1.11.0": {"version": "1.11.0", "deprecated": "Broken release"},
+                "1.12.0": {"version": "1.13.0"},
+                "1.4.0-rc.1": {"version": "1.4.0-rc.1"},
+                "2.0.0+build.1": {"version": "2.0.0+build.1"},
+                "1.9.0": {"version": "1.9.0", "deprecated": ""},
+            },
+        }
+
+        def opener(request, timeout):
+            self.assertEqual(
+                "https://npm.pkg.github.com/@skylinecommunications%2Fagent-marketplace-publisher",
+                request.full_url,
+            )
+            self.assertEqual("Bearer secret-token", request.get_header("Authorization"))
+            self.assertNotIn("Authorization", request.headers)
+            self.assertEqual(UPDATER.HTTP_TIMEOUT_SECONDS, timeout)
+            return Response(json.dumps(payload).encode())
+
+        self.assertEqual(
+            "1.10.0",
+            UPDATER.fetch_latest_stable_npm(package, token="secret-token", opener=opener),
+        )
+
+    def test_fetch_latest_stable_npm_fails_closed(self):
+        package = "@skylinecommunications/agent-marketplace-publisher"
+
+        def unexpected_request(request, timeout):
+            self.fail("No registry request may be sent without a token")
+
+        with self.assertRaisesRegex(UPDATER.UpdateError, "token"):
+            UPDATER.fetch_latest_stable_npm(package, token="", opener=unexpected_request)
+
+        def unauthorized(request, timeout):
+            raise urllib.error.HTTPError(request.full_url, 401, "Unauthorized", {}, None)
+
+        with self.assertRaisesRegex(UPDATER.UpdateError, "401") as context:
+            UPDATER.fetch_latest_stable_npm(package, token="secret-token", opener=unauthorized)
+        self.assertNotIn("secret-token", str(context.exception))
+
+        payloads = (
+            [],
+            {"name": "@other/package", "versions": {"9.0.0": {}}},
+            {"name": package},
+            {"name": package, "versions": {"1.3.0-rc.1": {}, "1.2.0": {"deprecated": "x"}}},
+        )
+        for payload in payloads:
+            with self.subTest(payload=payload):
+                def opener(request, timeout, response=payload):
+                    return Response(json.dumps(response).encode())
+
+                with self.assertRaises(UPDATER.UpdateError):
+                    UPDATER.fetch_latest_stable_npm(package, token="secret-token", opener=opener)
+
+    def test_fetch_latest_versions_routes_each_dependency_to_its_feed(self):
+        def opener(request, timeout):
+            url = urllib.parse.urlsplit(request.full_url)
+            if url.netloc == "nuget.test":
+                self.assertIsNone(request.get_header("Authorization"))
+                package_id = urllib.parse.parse_qs(url.query)["q"][0].removeprefix("packageid:")
+                body = {"data": [{"id": package_id, "versions": [{"version": "3.0.0"}]}]}
+            elif url.netloc == "npm.test":
+                self.assertEqual("Bearer secret-token", request.get_header("Authorization"))
+                body = {
+                    "name": urllib.parse.unquote(url.path.lstrip("/")),
+                    "versions": {"1.3.0": {"version": "1.3.0"}},
+                }
+            else:
+                self.fail(f"Unexpected registry {url.netloc}")
+            return Response(json.dumps(body).encode())
+
+        self.assertEqual(
+            {
+                "apppackageinstaller": "3.0.0",
+                "dataminer-sdk": "3.0.0",
+                "agent-marketplace-publisher": "1.3.0",
+            },
+            UPDATER.fetch_latest_versions(
+                nuget_query_url="https://nuget.test/query",
+                npm_registry_url="https://npm.test",
+                github_packages_token="secret-token",
+                opener=opener,
+            ),
+        )
+
     def test_no_updates_when_versions_are_current_or_older(self):
-        updates, current = self._prepare(app_version="4.0.0", sdk_version="2.5.5")
+        updates, current = self._prepare(
+            app_version="4.0.0", sdk_version="2.5.5", publisher_version="1.1.0"
+        )
         self.assertEqual({}, updates)
         self.assertEqual(
-            {"apppackageinstaller": "4.1.0", "dataminer-sdk": "2.5.5"}, current
+            {
+                "apppackageinstaller": "4.1.0",
+                "dataminer-sdk": "2.5.5",
+                "agent-marketplace-publisher": "1.2.0",
+            },
+            current,
         )
+
+    def test_updates_agent_marketplace_publisher_only(self):
+        updates, _ = self._prepare(publisher_version="1.3.0")
+        self.assertEqual(
+            {Path(".github/workflows/Agent Marketplace Workflow.yml")}, set(updates)
+        )
+        UPDATER.write_updates(self.repo_root, updates)
+        self.assertIn(
+            "VERSION_AGENT_MARKETPLACE_PUBLISHER: '1.3.0'",
+            self.publisher_workflow_path.read_text(),
+        )
+        self.assertIn("VERSION_APPPACKAGEINSTALLER: '4.1.0'", self.master_path.read_text())
 
     def test_updates_apppackageinstaller_only(self):
         updates, _ = self._prepare(app_version="4.2.0")
@@ -181,10 +305,14 @@ class ManagedDependencyUpdaterTests(unittest.TestCase):
         )
         self.assertIn('echo "version=2.6.2"', self.test_workflow_path.read_text())
 
-    def test_updates_both_dependencies_and_second_run_is_idempotent(self):
-        latest = {"apppackageinstaller": "4.2.0", "dataminer-sdk": "2.5.7"}
+    def test_updates_all_dependencies_and_second_run_is_idempotent(self):
+        latest = {
+            "apppackageinstaller": "4.2.0",
+            "dataminer-sdk": "2.5.7",
+            "agent-marketplace-publisher": "1.3.0",
+        }
         updates, _ = UPDATER.prepare_updates(self.repo_root, latest)
-        self.assertEqual(3, len(updates))
+        self.assertEqual(4, len(updates))
         UPDATER.write_updates(self.repo_root, updates)
         second_updates, current = UPDATER.prepare_updates(self.repo_root, latest)
         self.assertEqual({}, second_updates)
@@ -193,16 +321,24 @@ class ManagedDependencyUpdaterTests(unittest.TestCase):
     def test_real_repository_targets_are_present_and_synchronized(self):
         updates, current = UPDATER.prepare_updates(
             REPO_ROOT,
-            {"apppackageinstaller": "0.0.0", "dataminer-sdk": "0.0.0"},
+            {
+                "apppackageinstaller": "0.0.0",
+                "dataminer-sdk": "0.0.0",
+                "agent-marketplace-publisher": "0.0.0",
+            },
         )
         self.assertEqual({}, updates)
         self.assertEqual(
-            {"apppackageinstaller", "dataminer-sdk"},
+            {"apppackageinstaller", "dataminer-sdk", "agent-marketplace-publisher"},
             set(current),
         )
 
     def test_write_failure_rolls_back_already_replaced_files(self):
-        latest = {"apppackageinstaller": "4.2.0", "dataminer-sdk": "2.5.7"}
+        latest = {
+            "apppackageinstaller": "4.2.0",
+            "dataminer-sdk": "2.5.7",
+            "agent-marketplace-publisher": "1.3.0",
+        }
         updates, _ = UPDATER.prepare_updates(self.repo_root, latest)
         originals = {
             path: UPDATER.read_text_preserving_newlines(self.repo_root / path)
