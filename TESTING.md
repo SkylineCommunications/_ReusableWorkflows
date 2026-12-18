@@ -306,6 +306,28 @@ a script change after merge in a NuGet repository: push an unused stable tag
 and confirm one `Release v{version}` release with generated notes. Re-running
 the job, or pushing a prerelease tag, must not create another release.
 
+## Agent Marketplace Workflow
+
+`Agent Marketplace Workflow.yml` has no downstream receiver or
+`DOWNSTREAM_MAP` entry, so `Downstream Gate.yml` reports changes to it as not
+applicable. Its publication jobs write to fixed production repositories
+(`agent-marketplace-internal`, `agent-marketplace`, and `Skyline-AI`) that
+can't be redirected to a test target. Pilot changes manually from a test
+plugin repository in the `SkylineCommunications` organization:
+
+1. Comment `/prepare-test` on the PR (`/prepare-test <head-sha>` for a fork
+   PR) and point the test repository's caller at `@test-pr-<number>`.
+2. Open a pull request in the test repository. Validation must pass without
+   opening marketplace PRs.
+3. Dispatch the caller from the default branch with `dry_run: true` and check
+   the `marketplace-stage-*` artifacts.
+4. Dispatch with `confirm: publish` from a tag or another branch. The run must
+   fail in **Resolve publication trust**, before any secrets are loaded.
+5. Only when the publication jobs changed: coordinate with the marketplace
+   owners, dispatch with `confirm: publish` from the default branch, and check
+   the `publish/<plugin>` and `skyline-all/<plugin>` PRs. Close those PRs and
+   delete their branches afterwards.
+
 ## Manual test-all on main (no PR)
 
 In this repository, open **Actions → Test Downstream → Run workflow** and
@@ -465,6 +487,9 @@ upgrade by hand instead, run the script from a clean checkout:
 - **SonarCloud paths**: excluded (org is moving away from SonarCloud).
 - **Playwright Docker ACR Workflow** and the public **NuGet Solution wrapper**:
   out of scope.
+- **Agent Marketplace Workflow**: no downstream scenario because publication
+  targets fixed production repositories. Use the
+  [manual pilot](#agent-marketplace-workflow).
 
 ## Deployment-order constraint
 
