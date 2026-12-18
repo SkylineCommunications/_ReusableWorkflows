@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Update centrally managed dependency versions from listed stable NuGet releases."""
+"""Update centrally managed dependency versions from listed stable NuGet and GitHub Packages npm releases."""
 
 from __future__ import annotations
 
@@ -17,7 +17,16 @@ from typing import Callable
 
 
 NUGET_QUERY_URL = "https://azuresearch-usnc.nuget.org/query"
+GITHUB_NPM_REGISTRY_URL = "https://npm.pkg.github.com"
+GITHUB_PACKAGES_TOKEN_ENV = "GITHUB_PACKAGES_TOKEN"
 HTTP_TIMEOUT_SECONDS = 30
+USER_AGENT = "managed-dependency-updater/1.0"
+
+NUGET = "nuget"
+GITHUB_NPM = "github-npm"
+
+# The Agent Marketplace install step only accepts MAJOR.MINOR.PATCH pins.
+NPM_STABLE_VERSION = re.compile(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)")
 
 
 class UpdateError(RuntimeError):
@@ -28,6 +37,7 @@ class UpdateError(RuntimeError):
 class Dependency:
     key: str
     package_id: str
+    feed: str = NUGET
 
 
 @dataclass(frozen=True)
@@ -40,6 +50,11 @@ class Target:
 DEPENDENCIES = (
     Dependency("apppackageinstaller", "Skyline.DataMiner.Core.AppPackageInstaller"),
     Dependency("dataminer-sdk", "Skyline.DataMiner.Sdk"),
+    Dependency(
+        "agent-marketplace-publisher",
+        "@skylinecommunications/agent-marketplace-publisher",
+        GITHUB_NPM,
+    ),
 )
 
 TARGETS = (
@@ -57,6 +72,11 @@ TARGETS = (
         "dataminer-sdk",
         Path(".github/workflows/Test composite actions.yml"),
         re.compile(r'(?m)^(        run: echo "version=)([^"\r\n]+)(" >> "\$GITHUB_OUTPUT")(?=\r?$)'),
+    ),
+    Target(
+        "agent-marketplace-publisher",
+        Path(".github/workflows/Agent Marketplace Workflow.yml"),
+        re.compile(r"(?m)^(  VERSION_AGENT_MARKETPLACE_PUBLISHER: ')([^']+)(')(?=\r?$)"),
     ),
 )
 
@@ -102,7 +122,7 @@ def fetch_latest_stable(
     )
     request = urllib.request.Request(
         f"{query_url}?{query}",
-        headers={"Accept": "application/json", "User-Agent": "managed-dependency-updater/1.0"},
+        headers={"Accept": "application/json", "User-Agent": USER_AGENT},
     )
 
     try:
@@ -149,6 +169,77 @@ def fetch_latest_stable(
         raise UpdateError(f"NuGet returned no listed stable versions for {package_id}")
 
     return max(listed_stable_versions, key=lambda version: parse_stable_version(version))
+
+
+def fetch_latest_stable_npm(
+    package_name: str,
+    *,
+    token: str,
+    registry_url: str = GITHUB_NPM_REGISTRY_URL,
+    opener: OpenUrl = urllib.request.urlopen,
+) -> str:
+    if not token:
+        raise UpdateError(
+            f"A GitHub Packages token ({GITHUB_PACKAGES_TOKEN_ENV}) is required to query {package_name}"
+        )
+
+    request = urllib.request.Request(
+        f"{registry_url.rstrip('/')}/{urllib.parse.quote(package_name, safe='@')}",
+        headers={"Accept": "application/json", "User-Agent": USER_AGENT},
+    )
+    # Unredirected headers are not forwarded if the registry redirects to another host.
+    request.add_unredirected_header("Authorization", f"Bearer {token}")
+
+    try:
+        with opener(request, timeout=HTTP_TIMEOUT_SECONDS) as response:
+            payload = json.load(response)
+    except (OSError, ValueError) as error:
+        raise UpdateError(f"Failed to query the npm registry for {package_name}: {error}") from error
+
+    if not isinstance(payload, dict) or payload.get("name") != package_name:
+        raise UpdateError(f"npm registry did not return metadata for {package_name}")
+
+    versions = payload.get("versions")
+    if not isinstance(versions, dict):
+        raise UpdateError(f"npm registry returned no version map for {package_name}")
+
+    stable_versions = [
+        version
+        for version, manifest in versions.items()
+        if isinstance(manifest, dict)
+        and manifest.get("version", version) == version
+        and not manifest.get("deprecated")
+        and NPM_STABLE_VERSION.fullmatch(version)
+    ]
+    if not stable_versions:
+        raise UpdateError(f"npm registry returned no non-deprecated stable versions for {package_name}")
+
+    return max(stable_versions, key=parse_stable_version)
+
+
+def fetch_latest_versions(
+    *,
+    nuget_query_url: str = NUGET_QUERY_URL,
+    npm_registry_url: str = GITHUB_NPM_REGISTRY_URL,
+    github_packages_token: str = "",
+    opener: OpenUrl = urllib.request.urlopen,
+) -> dict[str, str]:
+    latest_versions: dict[str, str] = {}
+    for dependency in DEPENDENCIES:
+        if dependency.feed == GITHUB_NPM:
+            latest_versions[dependency.key] = fetch_latest_stable_npm(
+                dependency.package_id,
+                token=github_packages_token,
+                registry_url=npm_registry_url,
+                opener=opener,
+            )
+        elif dependency.feed == NUGET:
+            latest_versions[dependency.key] = fetch_latest_stable(
+                dependency.package_id, query_url=nuget_query_url, opener=opener
+            )
+        else:
+            raise UpdateError(f"Unsupported feed {dependency.feed!r} for {dependency.package_id}")
+    return latest_versions
 
 
 def read_text_preserving_newlines(path: Path) -> str:
@@ -274,6 +365,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo-root", type=Path, default=Path.cwd())
     parser.add_argument("--query-url", default=NUGET_QUERY_URL)
+    parser.add_argument("--npm-registry-url", default=GITHUB_NPM_REGISTRY_URL)
     parser.add_argument("--github-output", type=Path)
     parser.add_argument("--step-summary", type=Path)
     return parser
@@ -282,10 +374,11 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> int:
     args = build_parser().parse_args()
     try:
-        latest_versions = {
-            dependency.key: fetch_latest_stable(dependency.package_id, query_url=args.query_url)
-            for dependency in DEPENDENCIES
-        }
+        latest_versions = fetch_latest_versions(
+            nuget_query_url=args.query_url,
+            npm_registry_url=args.npm_registry_url,
+            github_packages_token=os.environ.get(GITHUB_PACKAGES_TOKEN_ENV, ""),
+        )
         updates, current_versions = prepare_updates(args.repo_root, latest_versions)
         write_updates(args.repo_root, updates)
 

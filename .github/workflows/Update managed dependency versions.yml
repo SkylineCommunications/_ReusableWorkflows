@@ -35,13 +35,44 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      id-token: write
+    env:
+      SKYLINECOMMUNICATIONS_GITHUB_TOKEN: ''
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
           persist-credentials: false
 
+      - name: Resolve OIDC parameters
+        id: oidc
+        uses: SkylineCommunications/_ReusableWorkflows/.github/actions/resolve-oidc@main
+        with:
+          repository-owner: ${{ github.repository_owner }}
+
+      - name: Require OIDC
+        if: steps.oidc.outputs.use-oidc != 'true'
+        run: |
+          echo "::error title=OIDC unavailable::Skyline OIDC is required to read managed npm package versions from GitHub Packages."
+          exit 1
+        shell: bash
+
+      - name: Azure Login
+        uses: azure/login@v3
+        with:
+          client-id: ${{ steps.oidc.outputs.client-id }}
+          tenant-id: ${{ steps.oidc.outputs.tenant-id }}
+          subscription-id: ${{ steps.oidc.outputs.subscription-id }}
+
+      - name: Load GitHub Packages token
+        uses: SkylineCommunications/_ReusableWorkflows/.github/actions/load-secrets@main
+        with:
+          use-oidc: 'true'
+          secret-names: skylinecommunications-github-token
+
       - name: Check latest stable versions
+        env:
+          GITHUB_PACKAGES_TOKEN: ${{ env.SKYLINECOMMUNICATIONS_GITHUB_TOKEN }}
         run: >-
           python3 .github/scripts/update_managed_dependency_versions.py
           --github-output "$GITHUB_OUTPUT"
@@ -62,6 +93,7 @@ jobs:
       contents: read
       id-token: write
     env:
+      SKYLINECOMMUNICATIONS_GITHUB_TOKEN: ''
       REUSABLE_WORKFLOWS_TOKEN: ''
     steps:
       - name: Require default branch for write mode
@@ -77,38 +109,44 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
-      - name: Check latest stable versions
-        id: versions
-        run: >-
-          python3 .github/scripts/update_managed_dependency_versions.py
-          --github-output "$GITHUB_OUTPUT"
-          --step-summary "$GITHUB_STEP_SUMMARY"
-        shell: bash
-
       - name: Resolve OIDC parameters
-        if: steps.versions.outputs.changed == 'true'
         id: oidc
         uses: SkylineCommunications/_ReusableWorkflows/.github/actions/resolve-oidc@main
         with:
           repository-owner: ${{ github.repository_owner }}
 
       - name: Require OIDC
-        if: steps.versions.outputs.changed == 'true' && steps.oidc.outputs.use-oidc != 'true'
+        if: steps.oidc.outputs.use-oidc != 'true'
         run: |
-          echo "::error title=OIDC unavailable::A newer managed dependency exists, but Skyline OIDC could not be resolved."
+          echo "::error title=OIDC unavailable::Skyline OIDC is required to read managed npm package versions from GitHub Packages and to create the pull request."
           exit 1
         shell: bash
 
       - name: Azure Login
-        if: steps.versions.outputs.changed == 'true' && steps.oidc.outputs.use-oidc == 'true'
         uses: azure/login@v3
         with:
           client-id: ${{ steps.oidc.outputs.client-id }}
           tenant-id: ${{ steps.oidc.outputs.tenant-id }}
           subscription-id: ${{ steps.oidc.outputs.subscription-id }}
 
+      - name: Load GitHub Packages token
+        uses: SkylineCommunications/_ReusableWorkflows/.github/actions/load-secrets@main
+        with:
+          use-oidc: 'true'
+          secret-names: skylinecommunications-github-token
+
+      - name: Check latest stable versions
+        id: versions
+        env:
+          GITHUB_PACKAGES_TOKEN: ${{ env.SKYLINECOMMUNICATIONS_GITHUB_TOKEN }}
+        run: >-
+          python3 .github/scripts/update_managed_dependency_versions.py
+          --github-output "$GITHUB_OUTPUT"
+          --step-summary "$GITHUB_STEP_SUMMARY"
+        shell: bash
+
       - name: Load pull request token
-        if: steps.versions.outputs.changed == 'true' && steps.oidc.outputs.use-oidc == 'true'
+        if: steps.versions.outputs.changed == 'true'
         uses: SkylineCommunications/_ReusableWorkflows/.github/actions/load-secrets@main
         with:
           use-oidc: 'true'
@@ -132,6 +170,8 @@ jobs:
           APP_LATEST: ${{ steps.versions.outputs.apppackageinstaller_latest }}
           SDK_CURRENT: ${{ steps.versions.outputs.dataminer_sdk_current }}
           SDK_LATEST: ${{ steps.versions.outputs.dataminer_sdk_latest }}
+          PUBLISHER_CURRENT: ${{ steps.versions.outputs.agent_marketplace_publisher_current }}
+          PUBLISHER_LATEST: ${{ steps.versions.outputs.agent_marketplace_publisher_latest }}
         run: |
           cat > "$RUNNER_TEMP/managed-dependency-pr.md" <<EOF
           This PR was created automatically by the **Update managed dependency versions** workflow.
@@ -140,8 +180,9 @@ jobs:
           | --- | --- | --- |
           | Skyline.DataMiner.Core.AppPackageInstaller | $APP_CURRENT | $APP_LATEST |
           | Skyline.DataMiner.Sdk | $SDK_CURRENT | $SDK_LATEST |
+          | @skylinecommunications/agent-marketplace-publisher | $PUBLISHER_CURRENT | $PUBLISHER_LATEST |
 
-          Prerelease and unlisted NuGet versions are excluded. Merging this PR rolls the selected versions out through the reusable workflow.
+          Prerelease and unlisted NuGet versions, and prerelease and deprecated npm versions, are excluded. Merging this PR rolls the selected versions out through the reusable workflows.
           EOF
         shell: bash
 
@@ -155,6 +196,7 @@ jobs:
           delete-branch: true
           add-paths: |
             .github/actions/update-global-json-sdks/update-global-json-sdks.ps1
+            .github/workflows/Agent Marketplace Workflow.yml
             .github/workflows/Master Workflow.yml
             .github/workflows/Test composite actions.yml
           commit-message: 'chore: update managed dependency versions'
