@@ -7,7 +7,7 @@ generated: {by: "process:github-copilot", at: "2026-12-04T14:08:38Z"}
 sources:
   - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/43625e9d5dc054d8cf9655b3075a84e79e17fd11/.github/workflows/Master%20Workflow.yml
   - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/43625e9d5dc054d8cf9655b3075a84e79e17fd11/.github/workflows/Connector%20Master%20Workflow.yml
-  - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/43625e9d5dc054d8cf9655b3075a84e79e17fd11/README.md
+  - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/1c65aea17181f5020331439a80845bc04493812d/README.md
 ---
 
 # Calling a reusable workflow

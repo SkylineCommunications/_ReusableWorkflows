@@ -2,6 +2,8 @@
 
 ## 2026-12-18
 
+- **Update:** Source-sync for merged PR #238 (`1c65aea`): the [workflow map](workflow-map.md#repository-only-workflows) row for Update managed dependency versions now includes the `agent-marketplace-publisher` version check, read from GitHub Packages through OIDC. Refreshed source pins for the affected guard, secrets, OIDC, calling, identity, marketplace and workflow-map concepts. Content remains draft and unreviewed.
+
 - **Update:** Source-sync for merged PR #226 (`9b046c3`): added the callable [Agent Marketplace](workflows/agent-marketplace.md) workflow to the catalog, with its publication gates, plugin and marketplace modes and `skyline-all` pin; added its entry to the workflow map and calling guide. Content remains draft and unreviewed.
 
 ## 2026-12-16

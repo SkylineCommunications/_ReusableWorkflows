@@ -9,7 +9,7 @@ generated: {by: "process:github-copilot", at: "2026-12-18T07:52:00Z"}
 sources:
   - id: workflow
     resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/9b046c34ba7909df7a0e02b1a0abb47cddae8967/.github/workflows/Agent%20Marketplace%20Workflow.yml
-  - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/9b046c34ba7909df7a0e02b1a0abb47cddae8967/README.md
+  - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/1c65aea17181f5020331439a80845bc04493812d/README.md
   - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/9b046c34ba7909df7a0e02b1a0abb47cddae8967/TESTING.md
 ---
 

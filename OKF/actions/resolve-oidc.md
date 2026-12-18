@@ -13,7 +13,7 @@ sources:
   - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/20259e8a8b815ebd3a24ce46b9ae445f98f8f2e6/.github/workflows/Master%20Workflow.yml
   - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/20259e8a8b815ebd3a24ce46b9ae445f98f8f2e6/.github/workflows/Playwright%20Docker%20ACR%20Workflow.yml
   - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/20259e8a8b815ebd3a24ce46b9ae445f98f8f2e6/.github/workflows/Update%20Catalog%20Details%20Workflow.yml
-  - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/20259e8a8b815ebd3a24ce46b9ae445f98f8f2e6/.github/workflows/Update%20managed%20dependency%20versions.yml
+  - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/1c65aea17181f5020331439a80845bc04493812d/.github/workflows/Update%20managed%20dependency%20versions.yml
   - resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/20259e8a8b815ebd3a24ce46b9ae445f98f8f2e6/.github/actions/is-skyline-managed-org/is-skyline-managed-org.sh
 ---
 
@@ -27,6 +27,6 @@ A declared fork PR disables OIDC before any identity is selected. Otherwise a su
 - **Optional inputs:** `client-id`, `tenant-id`, `subscription-id`, `is-fork` (default `false`).
 - **Outputs:** `client-id`, `tenant-id`, `subscription-id`, `use-oidc`, `is-skyline-managed`.
 
-**Direct callers:** [Connector Master Workflow](../workflows/connector-master.md), [Master Workflow](../workflows/master.md), [Playwright Docker ACR Workflow](../workflows/playwright-acr.md), [Update Catalog Details Workflow](../workflows/catalog-details.md), [Update managed dependency versions](https://github.com/SkylineCommunications/_ReusableWorkflows/blob/20259e8a8b815ebd3a24ce46b9ae445f98f8f2e6/.github/workflows/Update%20managed%20dependency%20versions.yml) (repository maintenance).
+**Direct callers:** [Connector Master Workflow](../workflows/connector-master.md), [Master Workflow](../workflows/master.md), [Playwright Docker ACR Workflow](../workflows/playwright-acr.md), [Update Catalog Details Workflow](../workflows/catalog-details.md), [Update managed dependency versions](https://github.com/SkylineCommunications/_ReusableWorkflows/blob/1c65aea17181f5020331439a80845bc04493812d/.github/workflows/Update%20managed%20dependency%20versions.yml) (repository maintenance).
 
 [Usage and examples](https://github.com/SkylineCommunications/_ReusableWorkflows/blob/main/.github/actions/resolve-oidc/README.md)
