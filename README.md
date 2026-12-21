@@ -338,6 +338,12 @@ jobs:
 - Fork pull requests have no Key Vault access and install the publisher with
   `github.token`. The `agent-marketplace-publisher` package must grant the
   caller repository read access under **Manage Actions access**.
+- External plugin repositories can bundle shared foundation skills from
+  `SkylineCommunications/Skyline-AI/shared/skills/` by declaring a pinned
+  `sharedSkills` object (`repository`, 40-char `commitSha`, `skills`) in
+  `plugin.json`. The workflow shallow-fetches that pinned commit and passes it
+  to `skyline-publish` via `--shared-source` (unavailable on fork PRs where
+  OIDC is disabled).
 - Publication jobs for the same destination branch run one at a time instead
   of racing. The last job to run wins, so check the marketplace PR when
   releases overlap or an older release is re-run.
