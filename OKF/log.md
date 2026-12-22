@@ -4,6 +4,8 @@
 
 - **Update:** Source-sync for merged PR #242 (`0d49015`): unit-test runs now list every test result and its output when GitHub's debug logging is enabled for a re-run (`RUNNER_DEBUG=1`), covered in the [run-unit-tests](actions/run-unit-tests.md) and [unit-tests](actions/unit-tests.md) concepts and the [Connector Master](workflows/connector-master.md) unit-test step. Refreshed source pins for the affected guard, secrets, OIDC, repo-type, NuGet, SonarCloud, quality-gate, calling and build-to-release concepts. Content remains draft and unreviewed.
 
+- **Update:** Source-sync for merged PR #241 (`19fb755`): refreshed the source pin for the [Agent Marketplace](workflows/agent-marketplace.md) concept after its Node.js setup steps moved to a newer `actions/setup-node` pin. No behavior or contract change. Content remains draft and unreviewed.
+
 ## 2026-12-18
 
 - **Update:** Source-sync for merged PR #238 (`1c65aea`): the [workflow map](workflow-map.md#repository-only-workflows) row for Update managed dependency versions now includes the `agent-marketplace-publisher` version check, read from GitHub Packages through OIDC. Refreshed source pins for the affected guard, secrets, OIDC, calling, identity, marketplace and workflow-map concepts. Content remains draft and unreviewed.
