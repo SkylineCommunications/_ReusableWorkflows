@@ -21,7 +21,7 @@ jobs:
       contents: write
     steps:
       - name: Reject unsafe trigger
-        uses: SkylineCommunications/_ReusableWorkflows/.github/actions/guard-trigger@main
+        uses: SkylineCommunications/_ReusableWorkflows/.github/actions/guard-trigger@test-downstream
 
       - name: Checkout trusted release implementation
         uses: actions/checkout@v7
