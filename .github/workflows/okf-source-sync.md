@@ -18,6 +18,16 @@ on:
         required: false
         type: boolean
         default: true
+      okf-root:
+        description: Repository-relative bundle directory to inspect and update.
+        required: false
+        type: string
+        default: OKF
+      target-branch:
+        description: Branch into which the source PR was merged and onto which sync PRs open.
+        required: false
+        type: string
+        default: main
 permissions:
   contents: read
   pull-requests: read
@@ -29,7 +39,7 @@ engine: copilot
 inlined-imports: true
 network: defaults
 checkout:
-  ref: main
+  ref: refs/heads/${{ needs.prepare.outputs.target-branch }}
   fetch-depth: 0
   fetch: ["*"]
 tools:
@@ -40,19 +50,26 @@ steps:
     shell: bash
     env:
       MERGE_SHA: ${{ needs.prepare.outputs.merge-sha }}
+      OKF_ROOT: ${{ needs.prepare.outputs.okf-root }}
       REPORT_PATH: ${{ github.workspace }}/.okf-source-sync-report.json
     run: |
       test ! -e "$REPORT_PATH"
       git cat-file -e "$MERGE_SHA^{commit}"
       git merge-base --is-ancestor "$MERGE_SHA" HEAD
+      if [[ "$(git cat-file -t "HEAD:$OKF_ROOT")" != tree ]]; then
+        echo "::error::The configured OKF root must be a tracked directory on the target branch."
+        exit 1
+      fi
   - name: Detect OKF source drift
     uses: SkylineCommunications/_ReusableWorkflows/.github/actions/okf-source-sync@main
     with:
       changed-files: ${{ needs.prepare.outputs.changed-files }}
+      okf-root: ${{ needs.prepare.outputs.okf-root }}
       report-path: ${{ github.workspace }}/.okf-source-sync-report.json
   - name: Verify source drift report
     shell: bash
     env:
+      OKF_ROOT: ${{ needs.prepare.outputs.okf-root }}
       REPORT_PATH: ${{ github.workspace }}/.okf-source-sync-report.json
     run: |
       export EXPECTED_COMMIT="$(git rev-parse HEAD)"
@@ -64,7 +81,7 @@ steps:
           !["no-change", "changes-detected"].includes(report.status) ||
           typeof report.dry_run !== "boolean" ||
           report.repository !== process.env.GITHUB_REPOSITORY ||
-          typeof report.okf_root !== "string" || !report.okf_root ||
+          report.okf_root !== process.env.OKF_ROOT ||
           report.candidate_commit !== process.env.EXPECTED_COMMIT ||
           report.scoped_detection !== true ||
           !Number.isSafeInteger(report.concepts_scanned) || report.concepts_scanned < 0 ||
@@ -92,6 +109,8 @@ jobs:
     outputs:
       target: ${{ steps.select.outputs.target }}
       target-ref: ${{ steps.select.outputs.target-ref }}
+      target-branch: ${{ steps.select.outputs.target-branch }}
+      okf-root: ${{ steps.select.outputs.okf-root }}
       merge-sha: ${{ steps.select.outputs.merge-sha }}
       changed-files: ${{ steps.select.outputs.changed-files }}
       skip: ${{ steps.select.outputs.skip }}
@@ -104,22 +123,37 @@ jobs:
         env:
           SOURCE_PR: ${{ inputs.source-pr }}
           PR_MODE: ${{ inputs.pr-mode }}
+          OKF_ROOT: ${{ inputs.okf-root }}
+          TARGET_BRANCH: ${{ inputs.target-branch }}
         with:
           script: |
             const { owner, repo } = context.repo;
             const sourceNumber = Number(process.env.SOURCE_PR);
             const mode = process.env.PR_MODE;
+            const root = process.env.OKF_ROOT;
+            const branch = process.env.TARGET_BRANCH;
             if (!Number.isSafeInteger(sourceNumber) || sourceNumber <= 0 ||
                 !["per-pr", "single"].includes(mode)) {
               throw new Error("source-pr must be a positive integer and pr-mode must be per-pr or single.");
             }
+            const isSafePath = value => typeof value === "string" && value.split("/").every(part =>
+              /^[a-z0-9_]/i.test(part) && !/[^a-z0-9_.-]/i.test(part) &&
+              !part.endsWith(".") && !part.includes("..")
+            );
+            if (!isSafePath(root)) {
+              throw new Error("okf-root must be a repository-relative directory with literal path segments.");
+            }
+            if (!isSafePath(branch) || branch === "HEAD" ||
+                branch.split("/").some(part => part.endsWith(".lock"))) {
+              throw new Error("target-branch must be a literal Git branch name.");
+            }
             const source = (await github.rest.pulls.get({
               owner, repo, pull_number: sourceNumber,
             })).data;
-            if (!source.merged_at || source.base.ref !== "main" ||
+            if (!source.merged_at || source.base.ref !== branch ||
                 source.base.repo?.full_name !== `${owner}/${repo}` ||
                 !/^[0-9a-f]{40}$/i.test(source.merge_commit_sha || "")) {
-              throw new Error("The source PR must be merged into main and have a verified merge commit.");
+              throw new Error(`The source PR must be merged into ${branch} and have a verified merge commit.`);
             }
             if (source.user?.login === "github-actions[bot]" &&
                 source.head.ref.startsWith("automation/okf-source-sync-")) {
@@ -146,7 +180,7 @@ jobs:
               return;
             }
             const prs = await github.paginate(github.rest.pulls.list, {
-              owner, repo, state: "open", base: "main", per_page: 100,
+              owner, repo, state: "open", base: branch, per_page: 100,
             });
             const candidates = prs.filter(pr =>
               pr.head.repo?.full_name === `${owner}/${repo}` &&
@@ -163,8 +197,13 @@ jobs:
             if (matches.length > 1) {
               throw new Error("Multiple matching OKF sync PRs exist; resolve the ambiguity before continuing.");
             }
+            if (matches[0] && (matches[0].base.ref !== branch || !matches[0].draft)) {
+              throw new Error("The matching OKF sync PR must still be a draft targeting the configured branch.");
+            }
             core.setOutput("target", matches[0]?.number || "");
             core.setOutput("target-ref", matches[0]?.head.ref || "");
+            core.setOutput("target-branch", branch);
+            core.setOutput("okf-root", root);
             core.setOutput("merge-sha", source.merge_commit_sha);
             core.setOutput("changed-files", [...paths].join("\n"));
             core.setOutput("skip", "false");
@@ -173,7 +212,7 @@ jobs:
     if: needs.prepare.outputs.skip != 'true'
   safe_outputs:
     needs: [prepare]
-    if: needs.agent.result == 'success'
+    if: needs.prepare.result == 'success' && needs.agent.result == 'success'
   request_review:
     needs: [prepare, safe_outputs]
     if: >-
@@ -187,6 +226,7 @@ jobs:
       generated-pr-number: ${{ fromJSON(needs.safe_outputs.outputs.created_pr_number || needs.prepare.outputs.target || '0') }}
       source-pr-number: ${{ inputs.source-pr }}
       generated-branch-prefix: automation/okf-source-sync-pr
+      base-branch: ${{ needs.prepare.outputs.target-branch }}
 safe-outputs:
   staged: ${{ inputs.preview }}
   report-failure-as-issue: false
@@ -194,27 +234,61 @@ safe-outputs:
   report-missing-data: false
   report-incomplete:
     create-issue: false
+  steps:
+    - name: Verify publication scope
+      uses: actions/github-script@v9.0.0
+      env:
+        OKF_ROOT: ${{ needs.prepare.outputs.okf-root }}
+        TARGET_BRANCH: ${{ needs.prepare.outputs.target-branch }}
+        TARGET: ${{ needs.prepare.outputs.target }}
+        TARGET_REF: ${{ needs.prepare.outputs.target-ref }}
+        EXPECTED_ROOT: ${{ inputs.okf-root }}
+        EXPECTED_BRANCH: ${{ inputs.target-branch }}
+      with:
+        script: |
+          const { OKF_ROOT: root, TARGET_BRANCH: branch, TARGET: target, TARGET_REF: ref,
+                  EXPECTED_ROOT: expectedRoot, EXPECTED_BRANCH: expectedBranch } = process.env;
+          if (!root || root !== expectedRoot || !branch || branch !== expectedBranch) {
+            throw new Error("The validated OKF publication scope is missing or inconsistent.");
+          }
+          if (!target) return;
+          const { owner, repo } = context.repo;
+          const params = { owner, repo, pull_number: Number(target) };
+          const { data: pr } = await github.rest.pulls.get(params);
+          if (pr.state !== "open" || !pr.draft || pr.base.ref !== branch ||
+              pr.head.ref !== ref || pr.head.repo?.full_name !== `${owner}/${repo}` ||
+              pr.user?.login !== "github-actions[bot]" ||
+              !pr.body?.includes("<!-- gh-aw-workflow-id: okf-source-sync -->")) {
+            throw new Error("The managed draft PR changed identity or no longer targets the configured branch.");
+          }
+          const files = await github.paginate(github.rest.pulls.listFiles, { ...params, per_page: 100 });
+          const inScope = path => typeof path === "string" && path.startsWith(`${root}/`);
+          if (pr.changed_files > 3000 || files.length !== pr.changed_files ||
+              files.some(file => !inScope(file.filename) ||
+                (file.status === "renamed" && !inScope(file.previous_filename)))) {
+            throw new Error("The managed draft PR file scope could not be verified against the configured OKF root.");
+          }
   create-pull-request:
     max: 1
     draft: true
     staged: ${{ inputs.preview || needs.prepare.outputs.target != '' }}
-    base-branch: main
+    base-branch: ${{ needs.prepare.outputs.target-branch }}
     branch-prefix: automation/okf-source-sync-pr/
     body-footer: "Source-sync for merged PR #${{ inputs.source-pr }}"
-    allowed-files: [OKF/**]
+    allowed-files: ['${{ needs.prepare.outputs.okf-root }}/**']
     protected-files:
       policy: blocked
-      exclude: [/OKF/README.md]
+      exclude: ['/${{needs.prepare.outputs.okf-root}}/README.md']
     fallback-as-issue: false
     if-no-changes: ignore
   push-to-pull-request-branch:
     target: ${{ needs.prepare.outputs.target }}
     max: 1
     staged: ${{ inputs.preview || needs.prepare.outputs.target == '' }}
-    allowed-files: [OKF/**]
+    allowed-files: ['${{ needs.prepare.outputs.okf-root }}/**']
     protected-files:
       policy: blocked
-      exclude: [/OKF/README.md]
+      exclude: ['/${{needs.prepare.outputs.okf-root}}/README.md']
     fallback-as-pull-request: false
     if-no-changes: ignore
 ---
@@ -225,7 +299,7 @@ Process merged PR #${{ inputs.source-pr }} in `${{ github.repository }}`. Its
 verified merge commit is `${{ needs.prepare.outputs.merge-sha }}`. The
 preparation job verified the complete changed-file list, including both names
 of renamed files. Use those files as the only source scope. Record the
-checked-out `main` commit before switching branches and use that revision for
+checked-out `${{ needs.prepare.outputs.target-branch }}` commit before switching branches and use that revision for
 source content and provenance, so an older queued run cannot undo newer source
 changes.
 
@@ -240,14 +314,14 @@ The selected existing update PR is `${{ needs.prepare.outputs.target }}` and
 its branch is `${{ needs.prepare.outputs.target-ref }}`. When a branch is
 selected, check it out in the agent workspace before assessing or editing the
 bundle. Preserve its commits and human changes. Do not rebase or force-push.
-If `main` has changed an affected OKF file since the update branch diverged,
+If the target branch has changed an affected OKF file since the update branch diverged,
 use `report_incomplete` rather than overwriting or dropping those changes.
 Inspect both existing and newly added or renamed sources. Do not repair
 unrelated drift.
 
-Edit only `OKF/**`, preserving identifiers, provenance, authority boundaries
+Edit only `${{ needs.prepare.outputs.okf-root }}/**`, preserving identifiers, provenance, authority boundaries
 and review status. Keep new or unreviewed content in draft. Update indexes
-and logs only when the bundle conventions require it. `OKF/README.md` may be
+and logs only when the bundle conventions require it. `${{ needs.prepare.outputs.okf-root }}/README.md` may be
 updated for collection provenance; other protected files, including other
 `README.md` files, are blocked. If a necessary change requires a blocked file,
 use `report_incomplete`. If no source-backed change remains, use `noop`. If
