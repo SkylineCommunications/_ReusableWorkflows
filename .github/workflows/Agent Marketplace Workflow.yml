@@ -6,27 +6,27 @@ on:
   workflow_call:
     inputs:
       marketplaces:
-        description: 'External plugin target marketplaces: "internal", "external", "both", or "none"'
+        description: 'Plugin target marketplaces: comma-separated aliases ("internal", "external", "both", "none") and/or "owner/repo[@branch]" entries (default branch: main). Only SkylineCommunications/agent-marketplace may be public.'
         required: false
         type: string
         default: 'internal'
       include_in_skyline_all:
-        description: 'External plugin mode: whether to pin this repository in Skyline-AI skyline-all via PR'
+        description: 'Plugin mode: whether to pin this repository in Skyline-AI skyline-all via PR'
         required: false
         type: boolean
         default: false
       manifest_path:
-        description: 'Multi-plugin mode (Skyline-AI): relative path to publication*.json (leave empty for external plugin repos)'
+        description: 'Multi-plugin mode: relative path to publication*.json (leave empty for single-plugin repos)'
         required: false
         type: string
         default: ''
       external_plugins_path:
-        description: 'Multi-plugin mode (Skyline-AI): optional relative path to slim skyline-all external tracker JSON'
+        description: 'Multi-plugin mode: optional relative path to slim skyline-all external tracker JSON'
         required: false
         type: string
         default: ''
       plugins:
-        description: 'Multi-plugin mode (Skyline-AI): comma-separated plugin IDs or "all"'
+        description: 'Multi-plugin mode: comma-separated plugin IDs or "all"'
         required: false
         type: string
         default: 'all'
@@ -53,6 +53,11 @@ on:
 
 env:
   VERSION_AGENT_MARKETPLACE_PUBLISHER: '1.2.0'
+  INTERNAL_MARKETPLACE_REPO: 'SkylineCommunications/agent-marketplace-internal'
+  EXTERNAL_MARKETPLACE_REPO: 'SkylineCommunications/agent-marketplace'
+  MARKETPLACE_TOPIC: 'agent-marketplace'
+  # Must match .github/actions/is-skyline-managed-org/managed-orgs.txt (enforced by unit tests).
+  ALLOWED_MARKETPLACE_OWNERS: 'SkylineCommunications SkylineCommunicationsCore'
 
 jobs:
   validate_trigger:
@@ -106,6 +111,7 @@ jobs:
       target_internal: ${{ steps.stage.outputs.target_internal }}
       target_external: ${{ steps.stage.outputs.target_external }}
       target_branch: ${{ steps.stage.outputs.target_branch }}
+      targets_json: ${{ steps.stage.outputs.targets_json }}
       upload_internal_artifact: ${{ steps.stage.outputs.upload_internal_artifact }}
       upload_external_artifact: ${{ steps.stage.outputs.upload_external_artifact }}
     steps:
@@ -121,7 +127,8 @@ jobs:
           EVENT_ACTION: ${{ github.event.action }}
           GIT_REF: ${{ github.ref }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          CALLER_REPO: ${{ github.repository }}
+          USE_OIDC: ${{ needs.check_oidc.outputs.use-oidc }}
+          IS_SKYLINE_MANAGED: ${{ needs.check_oidc.outputs.is-skyline-managed }}
           MANIFEST_REL: ${{ inputs.manifest_path }}
           VERSION_OVERRIDE: ${{ inputs.version_override }}
           DRY_RUN: ${{ inputs.dry_run }}
@@ -160,14 +167,15 @@ jobs:
             fi
           fi
 
-          # The org-owner PAT is only needed here to clone the private baseline marketplace and pinned
-          # external repositories in Skyline-AI multi-plugin mode. Restrict it to publication runs and to
-          # reviewed default-branch content; every other validation run uses the read-only github.token.
+          # The org-owner PAT is only needed here to verify target marketplace visibility/markers and, in
+          # multi-plugin mode, to clone the private baseline marketplace and pinned external repositories.
+          # Restrict it to Skyline-managed, non-fork OIDC runs on publication events or reviewed default-branch
+          # multi-plugin runs; every other validation run uses the read-only github.token.
           LOAD_PUBLISHER_PAT="false"
-          if [[ -n "$MANIFEST_REL" && "$CALLER_REPO" == "SkylineCommunications/Skyline-AI" ]]; then
+          if [[ "$USE_OIDC" == "true" && "$IS_SKYLINE_MANAGED" == "true" ]]; then
             if [[ "$SHOULD_PUBLISH" == "true" ]]; then
               LOAD_PUBLISHER_PAT="true"
-            elif [[ ( "$EVENT_NAME" == "push" || "$EVENT_NAME" == "workflow_dispatch" ) && -n "$DEFAULT_REF" && "$GIT_REF" == "$DEFAULT_REF" ]]; then
+            elif [[ -n "$MANIFEST_REL" && ( "$EVENT_NAME" == "push" || "$EVENT_NAME" == "workflow_dispatch" ) && -n "$DEFAULT_REF" && "$GIT_REF" == "$DEFAULT_REF" ]]; then
               LOAD_PUBLISHER_PAT="true"
             fi
           fi
@@ -266,13 +274,141 @@ jobs:
           COMMIT_SHA="$(git -C "$GITHUB_WORKSPACE/source-repo" rev-parse HEAD)"
           RELEASE_REF="${VERSION_OVERRIDE:-$REF_NAME}"
 
-          if [[ -n "$MANIFEST_REL" ]]; then
-            # Multi-plugin marketplace mode (Skyline-AI only)
-            MODE="marketplace"
-            if [[ "$CALLER_REPO" != "SkylineCommunications/Skyline-AI" ]]; then
-              echo "::error::Multi-plugin manifest_path mode is restricted to SkylineCommunications/Skyline-AI."
+          canonical_owner() {
+            local candidate="${1,,}"
+            local allowed
+            for allowed in $ALLOWED_MARKETPLACE_OWNERS; do
+              if [[ "${allowed,,}" == "$candidate" ]]; then
+                printf '%s' "$allowed"
+                return 0
+              fi
+            done
+            return 1
+          }
+
+          validate_repo_and_branch() {
+            local repo="$1"
+            local branch="$2"
+            if [[ ! "$repo" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]+$ ]]; then
+              echo "::error::Invalid marketplace repository '$repo'. Expected 'owner/repo'."
               exit 1
             fi
+            local owner="${repo%%/*}"
+            local name="${repo#*/}"
+            if [[ "$name" == "." || "$name" == ".." || "$name" == *".."* ]]; then
+              echo "::error::Invalid marketplace repository name '$repo'."
+              exit 1
+            fi
+            if ! canonical_owner "$owner" >/dev/null; then
+              echo "::error title=Unsupported marketplace owner::Owner '$owner' for target '$repo' is not in the Skyline-managed organization list ($ALLOWED_MARKETPLACE_OWNERS)."
+              exit 1
+            fi
+            if [[ -z "$branch" || ! "$branch" =~ ^[A-Za-z0-9._/-]+$ || "$branch" == -* || "$branch" == /* || "$branch" == */ || "$branch" == *..* || "$branch" == *//* || "$branch" == *.lock ]]; then
+              echo "::error::Invalid marketplace branch '$branch' for target '$repo'."
+              exit 1
+            fi
+          }
+
+          verify_target_repo_policy() {
+            local target_repo="$1"
+            local target_branch="$2"
+            local strict="$3"
+            local repo_json="$RUNNER_TEMP/target-repo-meta.json"
+            local repo_err="$RUNNER_TEMP/target-repo-meta.err"
+
+            if ! gh api "repos/${target_repo}" > "$repo_json" 2> "$repo_err"; then
+              if [[ "$strict" == "true" ]]; then
+                echo "::error title=Marketplace verification failed::Could not verify repository metadata for '${target_repo}': $(tr '\n' ' ' < "$repo_err")"
+                exit 1
+              fi
+              echo "::warning title=Marketplace verification deferred::Could not read metadata for '${target_repo}' with the current token. Visibility and marketplace marker checks will be enforced before publishing."
+              return 0
+            fi
+
+            local actual_full_name visibility
+            actual_full_name="$(jq -r '.full_name // empty' "$repo_json")"
+            visibility="$(jq -r '.visibility // empty' "$repo_json")"
+
+            if [[ -z "$actual_full_name" || "${actual_full_name,,}" != "${target_repo,,}" ]]; then
+              echo "::error title=Marketplace repository mismatch::Target '${target_repo}' resolved to '${actual_full_name:-unknown}'. Update the target to the canonical repository name."
+              exit 1
+            fi
+
+            if [[ "${target_repo,,}" != "${EXTERNAL_MARKETPLACE_REPO,,}" ]]; then
+              if [[ "$visibility" != "private" && "$visibility" != "internal" ]]; then
+                echo "::error title=Public marketplace rejected::Target '${target_repo}' has visibility '${visibility:-unknown}'. Only '${EXTERNAL_MARKETPLACE_REPO}' may be public; team marketplaces must be private or internal."
+                exit 1
+              fi
+            fi
+
+            if [[ "${target_repo,,}" != "${INTERNAL_MARKETPLACE_REPO,,}" && "${target_repo,,}" != "${EXTERNAL_MARKETPLACE_REPO,,}" ]]; then
+              local has_marker="false"
+              if jq -e --arg topic "$MARKETPLACE_TOPIC" '(.topics // []) | map(ascii_downcase) | index($topic | ascii_downcase) != null' "$repo_json" >/dev/null; then
+                has_marker="true"
+              else
+                local marker_path
+                for marker_path in ".claude-plugin/marketplace.json" ".cursor-plugin/marketplace.json" "provenance.json"; do
+                  if gh api -X GET "repos/${target_repo}/contents/${marker_path}" -f "ref=${target_branch}" >/dev/null 2>&1; then
+                    has_marker="true"
+                    break
+                  fi
+                done
+              fi
+
+              if [[ "$has_marker" != "true" ]]; then
+                if [[ "$strict" == "true" ]]; then
+                  echo "::error title=Marketplace marker missing::Target '${target_repo}' (branch '${target_branch}') does not appear to be an agent marketplace. Add the '${MARKETPLACE_TOPIC}' repository topic or initialize a marketplace manifest (.claude-plugin/marketplace.json, .cursor-plugin/marketplace.json, or provenance.json)."
+                  exit 1
+                fi
+                echo "::warning title=Marketplace marker missing::Target '${target_repo}' (branch '${target_branch}') does not yet have the '${MARKETPLACE_TOPIC}' topic or a marketplace manifest. Publishing will fail until one is present."
+              fi
+            fi
+          }
+
+          # Helper arrays storing resolved target entries as "repo|branch|market|is_canonical"
+          TARGETS_LIST=()
+          declare -A TARGET_BRANCH_BY_REPO=()
+          add_target() {
+            local raw_repo="$1"
+            local branch="$2"
+            validate_repo_and_branch "$raw_repo" "$branch"
+            local key="${raw_repo,,}"
+            local owner_canonical
+            owner_canonical="$(canonical_owner "${raw_repo%%/*}")"
+            local repo="${owner_canonical}/${raw_repo#*/}"
+            local market="internal"
+            local is_canonical="false"
+
+            if [[ "$key" == "${EXTERNAL_MARKETPLACE_REPO,,}" ]]; then
+              repo="$EXTERNAL_MARKETPLACE_REPO"
+              market="external"
+              is_canonical="true"
+            elif [[ "$key" == "${INTERNAL_MARKETPLACE_REPO,,}" ]]; then
+              repo="$INTERNAL_MARKETPLACE_REPO"
+              market="internal"
+              is_canonical="true"
+            fi
+
+            if [[ -n "${TARGET_BRANCH_BY_REPO[$key]+x}" ]]; then
+              if [[ "${TARGET_BRANCH_BY_REPO[$key]}" != "$branch" ]]; then
+                echo "::error::Conflicting target branches specified for '$repo': '${TARGET_BRANCH_BY_REPO[$key]}' vs '$branch'."
+                exit 1
+              fi
+              return 0
+            fi
+
+            TARGET_BRANCH_BY_REPO["$key"]="$branch"
+            TARGETS_LIST+=("${repo}|${branch}|${market}|${is_canonical}")
+          }
+
+          STRICT_TARGET_CHECK="false"
+          if [[ "$SHOULD_PUBLISH" == "true" ]]; then
+            STRICT_TARGET_CHECK="true"
+          fi
+
+          if [[ -n "$MANIFEST_REL" ]]; then
+            # Multi-plugin marketplace mode (any Skyline-managed repository with publication*.json)
+            MODE="marketplace"
             if [[ "$MANIFEST_REL" == /* || "$MANIFEST_REL" == *".."* || ! "$MANIFEST_REL" =~ ^[A-Za-z0-9_./-]+$ ]]; then
               echo "::error::Invalid manifest_path '$MANIFEST_REL'."
               exit 1
@@ -301,32 +437,33 @@ jobs:
               fi
             fi
 
-            TARGET_REPO="$(jq -r '.target.repository' "$MANIFEST_FILE")"
-            TARGET_BRANCH="$(jq -r '.target.defaultBranch' "$MANIFEST_FILE")"
-            case "$TARGET_REPO" in
-              SkylineCommunications/agent-marketplace-internal|SkylineCommunications/agent-marketplace) ;;
-              *)
-                echo "::error::Unsupported target.repository '$TARGET_REPO' in '$MANIFEST_REL'."
-                exit 1
-                ;;
-            esac
+            TARGET_REPO="$(jq -r '.target.repository // empty' "$MANIFEST_FILE")"
+            TARGET_BRANCH="$(jq -r '.target.defaultBranch // empty' "$MANIFEST_FILE")"
+            if [[ -z "$TARGET_REPO" || -z "$TARGET_BRANCH" ]]; then
+              echo "::error::Manifest '$MANIFEST_REL' must define non-empty target.repository and target.defaultBranch."
+              exit 1
+            fi
+
+            add_target "$TARGET_REPO" "$TARGET_BRANCH"
+            IFS='|' read -r TARGET_REPO TARGET_BRANCH TARGET_MARKET _ <<< "${TARGETS_LIST[0]}"
+            verify_target_repo_policy "$TARGET_REPO" "$TARGET_BRANCH" "$STRICT_TARGET_CHECK"
 
             TARGET_INTERNAL="false"
             TARGET_EXTERNAL="false"
             UPLOAD_INTERNAL="false"
             UPLOAD_EXTERNAL="false"
 
-            if [[ "$TARGET_REPO" == *-internal ]]; then
-              TARGET_INTERNAL="true"
-              STAGE_OUT="$RUNNER_TEMP/stage-internal"
-              if [[ "$SHOULD_PUBLISH" == "true" || "$EVENT_NAME" == "workflow_dispatch" ]]; then
-                UPLOAD_INTERNAL="true"
-              fi
-            else
+            if [[ "$TARGET_MARKET" == "external" ]]; then
               TARGET_EXTERNAL="true"
               STAGE_OUT="$RUNNER_TEMP/stage-external"
               if [[ "$SHOULD_PUBLISH" == "true" || "$EVENT_NAME" == "workflow_dispatch" ]]; then
                 UPLOAD_EXTERNAL="true"
+              fi
+            else
+              TARGET_INTERNAL="true"
+              STAGE_OUT="$RUNNER_TEMP/stage-internal"
+              if [[ "$SHOULD_PUBLISH" == "true" || "$EVENT_NAME" == "workflow_dispatch" ]]; then
+                UPLOAD_INTERNAL="true"
               fi
             fi
 
@@ -364,20 +501,75 @@ jobs:
               echo "## Marketplace staging built ✅"
               echo ""
               echo "- Target: \`$TARGET_REPO@$TARGET_BRANCH\`"
+              echo "- Market profile: \`$TARGET_MARKET\`"
               echo "- Resolved catalog version: \`v$VERSION\`"
               echo "- Plugins: \`$PLUGINS_INPUT\`"
               echo "- Publish PR: \`$SHOULD_PUBLISH\`"
             } >> "$GITHUB_STEP_SUMMARY"
           else
-            # External single-plugin repository mode (/plugin.json + optional /agents + optional /skills)
+            # Single-plugin repository mode (/plugin.json + optional /agents + optional /skills)
             MODE="plugin"
-            case "$MARKETPLACES" in
-              internal|external|both|none) ;;
-              *)
-                echo "::error::Invalid marketplaces '$MARKETPLACES'. Expected 'internal', 'external', 'both', or 'none'."
+            SAW_NONE="false"
+            if [[ "$MARKETPLACES" == *, ]]; then
+              echo "::error::Empty entry in marketplaces '$MARKETPLACES'."
+              exit 1
+            fi
+            IFS=',' read -r -a RAW_TARGETS <<< "$MARKETPLACES"
+            if (( ${#RAW_TARGETS[@]} == 0 )); then
+              echo "::error::Invalid empty marketplaces input. Expected 'internal', 'external', 'both', 'none', or 'owner/repo[@branch]'."
+              exit 1
+            fi
+            for raw_entry in "${RAW_TARGETS[@]}"; do
+              # Trim leading/trailing whitespace
+              entry="$(printf '%s' "$raw_entry" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+              if [[ -z "$entry" ]]; then
+                echo "::error::Empty entry in marketplaces '$MARKETPLACES'."
                 exit 1
-                ;;
-            esac
+              fi
+              case "$entry" in
+                internal)
+                  add_target "$INTERNAL_MARKETPLACE_REPO" "main"
+                  ;;
+                external)
+                  add_target "$EXTERNAL_MARKETPLACE_REPO" "main"
+                  ;;
+                both)
+                  add_target "$INTERNAL_MARKETPLACE_REPO" "main"
+                  add_target "$EXTERNAL_MARKETPLACE_REPO" "main"
+                  ;;
+                none)
+                  SAW_NONE="true"
+                  ;;
+                *)
+                  if [[ "$entry" == *@* ]]; then
+                    entry_repo="${entry%%@*}"
+                    entry_branch="${entry#*@}"
+                    if [[ "$entry_branch" == *@* ]]; then
+                      echo "::error::Invalid marketplaces entry '$entry'. Expected 'owner/repo' or 'owner/repo@branch'."
+                      exit 1
+                    fi
+                  else
+                    entry_repo="$entry"
+                    entry_branch="main"
+                  fi
+                  add_target "$entry_repo" "$entry_branch"
+                  ;;
+              esac
+            done
+
+            if [[ "$SAW_NONE" == "true" && ${#TARGETS_LIST[@]} -gt 0 ]]; then
+              echo "::error::Invalid marketplaces '$MARKETPLACES'. 'none' cannot be combined with other targets."
+              exit 1
+            fi
+            if [[ "$SAW_NONE" != "true" && ${#TARGETS_LIST[@]} -eq 0 ]]; then
+              echo "::error::Invalid marketplaces '$MARKETPLACES'. Expected 'internal', 'external', 'both', 'none', or 'owner/repo[@branch]'."
+              exit 1
+            fi
+
+            for target_entry in "${TARGETS_LIST[@]}"; do
+              IFS='|' read -r t_repo t_branch _ _ <<< "$target_entry"
+              verify_target_repo_policy "$t_repo" "$t_branch" "$STRICT_TARGET_CHECK"
+            done
 
             PLUGIN_JSON="$GITHUB_WORKSPACE/source-repo/plugin.json"
             if [[ ! -f "$PLUGIN_JSON" ]]; then
@@ -414,16 +606,21 @@ jobs:
             UPLOAD_INTERNAL="false"
             UPLOAD_EXTERNAL="false"
 
-            if [[ "$MARKETPLACES" == "internal" || "$MARKETPLACES" == "both" ]]; then
-              TARGET_INTERNAL="true"
-            fi
-            if [[ "$MARKETPLACES" == "external" || "$MARKETPLACES" == "both" ]]; then
-              TARGET_EXTERNAL="true"
-            fi
+            for target_entry in "${TARGETS_LIST[@]}"; do
+              IFS='|' read -r _ _ t_market _ <<< "$target_entry"
+              if [[ "$t_market" == "internal" ]]; then
+                TARGET_INTERNAL="true"
+              elif [[ "$t_market" == "external" ]]; then
+                TARGET_EXTERNAL="true"
+              fi
+            done
 
             if [[ "$SHOULD_PUBLISH" != "true" ]]; then
-              VAL_MARKET="$MARKETPLACES"
-              if [[ "$VAL_MARKET" == "none" ]]; then
+              if [[ "$TARGET_INTERNAL" == "true" && "$TARGET_EXTERNAL" == "true" ]]; then
+                VAL_MARKET="both"
+              elif [[ "$TARGET_EXTERNAL" == "true" ]]; then
+                VAL_MARKET="external"
+              else
                 VAL_MARKET="internal"
               fi
               skyline-publish validate \
@@ -458,6 +655,23 @@ jobs:
             fi
           fi
 
+          TARGETS_JSON="[]"
+          if (( ${#TARGETS_LIST[@]} > 0 )); then
+            TARGETS_JSON="$(
+              for target_entry in "${TARGETS_LIST[@]}"; do
+                IFS='|' read -r t_repo t_branch t_market t_canonical <<< "$target_entry"
+                t_owner="${t_repo%%/*}"
+                jq -cn \
+                  --arg repository "$t_repo" \
+                  --arg owner "$t_owner" \
+                  --arg branch "$t_branch" \
+                  --arg market "$t_market" \
+                  --argjson is_canonical "$t_canonical" \
+                  '{repository: $repository, owner: $owner, branch: $branch, market: $market, is_canonical: $is_canonical}'
+              done | jq -cs '.'
+            )"
+          fi
+
           {
             echo "mode=$MODE"
             echo "plugin_id=$PLUGIN_ID"
@@ -467,6 +681,7 @@ jobs:
             echo "target_internal=$TARGET_INTERNAL"
             echo "target_external=$TARGET_EXTERNAL"
             echo "target_branch=$TARGET_BRANCH"
+            echo "targets_json=$TARGETS_JSON"
             echo "upload_internal_artifact=$UPLOAD_INTERNAL"
             echo "upload_external_artifact=$UPLOAD_EXTERNAL"
           } >> "$GITHUB_OUTPUT"
@@ -627,14 +842,18 @@ jobs:
             gh pr create --repo SkylineCommunications/Skyline-AI --head "$BRANCH" --base main --title "$PR_TITLE" --body "$PR_BODY"
           fi
 
-  pr_internal_marketplace:
-    name: Open surgical PR on Internal Marketplace
+  pr_marketplace:
+    name: Open surgical PR on ${{ matrix.repository }}
     needs: [check_oidc, build_and_validate]
-    if: needs.build_and_validate.outputs.should_publish == 'true' && needs.build_and_validate.outputs.target_internal == 'true'
+    if: needs.build_and_validate.outputs.should_publish == 'true' && needs.build_and_validate.outputs.targets_json != '' && needs.build_and_validate.outputs.targets_json != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.build_and_validate.outputs.targets_json) }}
     concurrency:
-      group: agent-marketplace-internal-${{ github.repository }}-${{ needs.build_and_validate.outputs.plugin_id || 'skyline-ai' }}
+      group: agent-marketplace-${{ matrix.repository }}-${{ matrix.branch }}-${{ github.repository }}-${{ needs.build_and_validate.outputs.plugin_id || 'multi' }}
       cancel-in-progress: false
     permissions:
       contents: read
@@ -646,6 +865,12 @@ jobs:
       - name: Enable Git long paths
         shell: bash
         run: git config --global core.longpaths true
+
+      - name: Check target marketplace owner
+        id: target_owner
+        uses: SkylineCommunications/_ReusableWorkflows/.github/actions/is-skyline-managed-org@main
+        with:
+          repository-owner: ${{ matrix.owner }}
 
       - name: Azure Login via OIDC
         if: needs.check_oidc.outputs.use-oidc == 'true'
@@ -662,6 +887,82 @@ jobs:
           secret-names: |
             skylinecommunications-github-token
             reusable-workflows-token
+
+      - name: Verify target marketplace policy
+        shell: bash
+        env:
+          GH_TOKEN: ${{ env.REUSABLE_WORKFLOWS_TOKEN }}
+          TARGET_REPO: ${{ matrix.repository }}
+          TARGET_BRANCH: ${{ matrix.branch }}
+          TARGET_MARKET: ${{ matrix.market }}
+          IS_OWNER_MANAGED: ${{ steps.target_owner.outputs.is-skyline-managed }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${GH_TOKEN:-}" ]]; then
+            echo "::error title=Missing PR token::reusable-workflows-token was not loaded from Key Vault."
+            exit 1
+          fi
+          if [[ "$IS_OWNER_MANAGED" != "true" ]]; then
+            echo "::error title=Unsupported marketplace owner::Target '$TARGET_REPO' owner is not a Skyline-managed organization."
+            exit 1
+          fi
+          if [[ ! "$TARGET_REPO" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::Invalid marketplace repository '$TARGET_REPO'. Expected 'owner/repo'."
+            exit 1
+          fi
+          REPO_NAME="${TARGET_REPO#*/}"
+          if [[ "$REPO_NAME" == "." || "$REPO_NAME" == ".." || "$REPO_NAME" == *".."* ]]; then
+            echo "::error::Invalid marketplace repository name '$TARGET_REPO'."
+            exit 1
+          fi
+          if [[ -z "$TARGET_BRANCH" || ! "$TARGET_BRANCH" =~ ^[A-Za-z0-9._/-]+$ || "$TARGET_BRANCH" == -* || "$TARGET_BRANCH" == /* || "$TARGET_BRANCH" == */ || "$TARGET_BRANCH" == *..* || "$TARGET_BRANCH" == *//* || "$TARGET_BRANCH" == *.lock ]]; then
+            echo "::error::Invalid marketplace branch '$TARGET_BRANCH' for target '$TARGET_REPO'."
+            exit 1
+          fi
+          if [[ "$TARGET_MARKET" == "external" && "${TARGET_REPO,,}" != "${EXTERNAL_MARKETPLACE_REPO,,}" ]]; then
+            echo "::error title=Invalid external market target::Only '${EXTERNAL_MARKETPLACE_REPO}' may use the 'external' market profile (got '${TARGET_REPO}')."
+            exit 1
+          fi
+
+          REPO_JSON="$RUNNER_TEMP/target-repo-meta.json"
+          REPO_ERR="$RUNNER_TEMP/target-repo-meta.err"
+          if ! gh api "repos/${TARGET_REPO}" > "$REPO_JSON" 2> "$REPO_ERR"; then
+            echo "::error title=Marketplace verification failed::Could not verify repository metadata for '${TARGET_REPO}': $(tr '\n' ' ' < "$REPO_ERR")"
+            exit 1
+          fi
+
+          ACTUAL_FULL_NAME="$(jq -r '.full_name // empty' "$REPO_JSON")"
+          VISIBILITY="$(jq -r '.visibility // empty' "$REPO_JSON")"
+
+          if [[ -z "$ACTUAL_FULL_NAME" || "${ACTUAL_FULL_NAME,,}" != "${TARGET_REPO,,}" ]]; then
+            echo "::error title=Marketplace repository mismatch::Target '${TARGET_REPO}' resolved to '${ACTUAL_FULL_NAME:-unknown}'. Update the target to the canonical repository name."
+            exit 1
+          fi
+
+          if [[ "${TARGET_REPO,,}" != "${EXTERNAL_MARKETPLACE_REPO,,}" ]]; then
+            if [[ "$VISIBILITY" != "private" && "$VISIBILITY" != "internal" ]]; then
+              echo "::error title=Public marketplace rejected::Target '${TARGET_REPO}' has visibility '${VISIBILITY:-unknown}'. Only '${EXTERNAL_MARKETPLACE_REPO}' may be public; team marketplaces must be private or internal."
+              exit 1
+            fi
+          fi
+
+          if [[ "${TARGET_REPO,,}" != "${INTERNAL_MARKETPLACE_REPO,,}" && "${TARGET_REPO,,}" != "${EXTERNAL_MARKETPLACE_REPO,,}" ]]; then
+            HAS_MARKER="false"
+            if jq -e --arg topic "$MARKETPLACE_TOPIC" '(.topics // []) | map(ascii_downcase) | index($topic | ascii_downcase) != null' "$REPO_JSON" >/dev/null; then
+              HAS_MARKER="true"
+            else
+              for marker_path in ".claude-plugin/marketplace.json" ".cursor-plugin/marketplace.json" "provenance.json"; do
+                if gh api -X GET "repos/${TARGET_REPO}/contents/${marker_path}" -f "ref=${TARGET_BRANCH}" >/dev/null 2>&1; then
+                  HAS_MARKER="true"
+                  break
+                fi
+              done
+            fi
+            if [[ "$HAS_MARKER" != "true" ]]; then
+              echo "::error title=Marketplace marker missing::Target '${TARGET_REPO}' (branch '${TARGET_BRANCH}') does not appear to be an agent marketplace. Add the '${MARKETPLACE_TOPIC}' repository topic or initialize a marketplace manifest (.claude-plugin/marketplace.json, .cursor-plugin/marketplace.json, or provenance.json)."
+              exit 1
+            fi
+          fi
 
       - name: Set up Node.js 24
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -699,22 +1000,24 @@ jobs:
             install_with_token "${FALLBACK_TOKEN:-}"
           fi
 
-      - name: Download internal staging artifact
+      - name: Download staging artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: marketplace-stage-internal
-          path: ${{ runner.temp }}/stage-internal
+          name: marketplace-stage-${{ matrix.market }}
+          path: ${{ runner.temp }}/stage-${{ matrix.market }}
 
-      - name: Apply surgical update & open/update PR on agent-marketplace-internal
+      - name: Apply surgical update & open/update PR on target marketplace
         shell: bash
         env:
           GH_TOKEN: ${{ env.REUSABLE_WORKFLOWS_TOKEN }}
+          TARGET_REPO: ${{ matrix.repository }}
+          TARGET_BRANCH: ${{ matrix.branch }}
+          TARGET_MARKET: ${{ matrix.market }}
           MODE: ${{ needs.build_and_validate.outputs.mode }}
           PLUGIN_ID: ${{ needs.build_and_validate.outputs.plugin_id }}
           VERSION: ${{ needs.build_and_validate.outputs.version }}
           COMMIT_SHA: ${{ needs.build_and_validate.outputs.commit_sha }}
           RELEASE_REF: ${{ needs.build_and_validate.outputs.release_ref }}
-          TARGET_BRANCH: ${{ needs.build_and_validate.outputs.target_branch }}
           PLUGINS_INPUT: ${{ inputs.plugins }}
           VERSION_OVERRIDE: ${{ inputs.version_override }}
           DESCRIPTION_NOTES: ${{ inputs.description }}
@@ -726,7 +1029,6 @@ jobs:
             exit 1
           fi
 
-          TARGET_REPO="SkylineCommunications/agent-marketplace-internal"
           gh auth setup-git
           gh repo clone "$TARGET_REPO" "$GITHUB_WORKSPACE/marketplace" -- --depth=1 --branch "$TARGET_BRANCH"
 
@@ -738,8 +1040,8 @@ jobs:
 
             skyline-publish update-marketplace \
               --marketplace-dir "$GITHUB_WORKSPACE/marketplace" \
-              --package-dir "$RUNNER_TEMP/stage-internal" \
-              --market internal
+              --package-dir "$RUNNER_TEMP/stage-${TARGET_MARKET}" \
+              --market "$TARGET_MARKET"
 
             # NUL-delimited porcelain output keeps paths with spaces or special characters intact; for
             # renames/copies the original path follows as a separate record and must be checked as well.
@@ -764,17 +1066,29 @@ jobs:
             fi
 
             PR_TITLE="Publish plugin \`$PLUGIN_ID\` v${VERSION}"
-            PR_BODY="Surgical plugin update for \`$PLUGIN_ID\` (\`$RELEASE_REF\`, commit \`$COMMIT_SHA\`) from [\`$CALLER_REPO\`](https://github.com/$CALLER_REPO)."
+            if [[ "$TARGET_MARKET" == "external" ]]; then
+              PR_BODY="Surgical public plugin update for \`$PLUGIN_ID\` (\`$RELEASE_REF\`, commit \`$COMMIT_SHA\`) from \`$CALLER_REPO\`."
+            else
+              PR_BODY="Surgical plugin update for \`$PLUGIN_ID\` (\`$RELEASE_REF\`, commit \`$COMMIT_SHA\`) from [\`$CALLER_REPO\`](https://github.com/$CALLER_REPO)."
+            fi
           else
             SLUG="$(printf '%s' "$PLUGINS_INPUT" | tr ',' '-' | tr -cd 'a-zA-Z0-9_-' | cut -c1-48)"
-            BRANCH="publish/skyline-ai-${SLUG:-all}"
+            if [[ "$CALLER_REPO" == "SkylineCommunications/Skyline-AI" ]]; then
+              BRANCH="publish/skyline-ai-${SLUG:-all}"
+              CALLER_LABEL="Skyline-AI"
+            else
+              CALLER_REPO_NAME="${CALLER_REPO#*/}"
+              CALLER_SLUG="$(printf '%s' "$CALLER_REPO_NAME" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9-' '-' | sed 's/^-*//;s/-*$//' | cut -c1-40)"
+              BRANCH="publish/${CALLER_SLUG:-marketplace}-${SLUG:-all}"
+              CALLER_LABEL="$CALLER_REPO_NAME"
+            fi
             git checkout -B "$BRANCH" "origin/$TARGET_BRANCH"
 
             args=(
               update-marketplace
               --marketplace-dir "$GITHUB_WORKSPACE/marketplace"
-              --package-dir "$RUNNER_TEMP/stage-internal"
-              --market internal
+              --package-dir "$RUNNER_TEMP/stage-${TARGET_MARKET}"
+              --market "$TARGET_MARKET"
               --plugins "$PLUGINS_INPUT"
               --allow-internal-product-names
             )
@@ -785,193 +1099,7 @@ jobs:
             skyline-publish "${args[@]}"
 
             FINAL_VER="$(jq -r '.manifestVersion' provenance.json)"
-            PR_TITLE="Release Skyline-AI plugins ($PLUGINS_INPUT) — catalog v${FINAL_VER}"
-            PR_BODY="Automated marketplace release PR from \`$CALLER_REPO@$COMMIT_SHA\` (\`plugins: $PLUGINS_INPUT\`)."
-          fi
-
-          if [[ -n "$DESCRIPTION_NOTES" ]]; then
-            PR_BODY="${PR_BODY}"$'\n\n'"### Notes"$'\n'"${DESCRIPTION_NOTES}"
-          fi
-
-          git add -A
-          if git diff --cached --quiet; then
-            echo "No changes detected in $TARGET_REPO."
-            exit 0
-          fi
-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "$PR_TITLE"
-          git push --force origin "$BRANCH"
-
-          EXISTING_PR="$(gh pr list --repo "$TARGET_REPO" --head "$BRANCH" --base "$TARGET_BRANCH" --state open --json number --jq '.[0].number // empty')"
-          if [[ -n "$EXISTING_PR" ]]; then
-            # REST instead of `gh pr edit`: its GraphQL query reads team reviewer fields, which need read:org.
-            gh api --method PATCH "repos/$TARGET_REPO/pulls/$EXISTING_PR" -f title="$PR_TITLE" -f body="$PR_BODY" --silent
-            echo "Updated existing PR #$EXISTING_PR on $TARGET_REPO"
-          else
-            gh pr create --repo "$TARGET_REPO" --head "$BRANCH" --base "$TARGET_BRANCH" --title "$PR_TITLE" --body "$PR_BODY"
-          fi
-
-  pr_external_marketplace:
-    name: Open surgical PR on External (Public) Marketplace
-    needs: [check_oidc, build_and_validate]
-    if: needs.build_and_validate.outputs.should_publish == 'true' && needs.build_and_validate.outputs.target_external == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    concurrency:
-      group: agent-marketplace-external-${{ github.repository }}-${{ needs.build_and_validate.outputs.plugin_id || 'skyline-ai' }}
-      cancel-in-progress: false
-    permissions:
-      contents: read
-      id-token: write
-    env:
-      SKYLINECOMMUNICATIONS_GITHUB_TOKEN: ''
-      REUSABLE_WORKFLOWS_TOKEN: ''
-    steps:
-      - name: Enable Git long paths
-        shell: bash
-        run: git config --global core.longpaths true
-
-      - name: Azure Login via OIDC
-        if: needs.check_oidc.outputs.use-oidc == 'true'
-        uses: azure/login@v3
-        with:
-          client-id: ${{ needs.check_oidc.outputs.client-id }}
-          tenant-id: ${{ needs.check_oidc.outputs.tenant-id }}
-          subscription-id: ${{ needs.check_oidc.outputs.subscription-id }}
-
-      - name: Load secrets from Azure Key Vault
-        uses: SkylineCommunications/_ReusableWorkflows/.github/actions/load-secrets@main
-        with:
-          use-oidc: ${{ needs.check_oidc.outputs.use-oidc }}
-          secret-names: |
-            skylinecommunications-github-token
-            reusable-workflows-token
-
-      - name: Set up Node.js 24
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '24'
-
-      - name: Install @skylinecommunications/agent-marketplace-publisher from GitHub Packages
-        shell: bash
-        env:
-          PKG_TOKEN: ${{ env.SKYLINECOMMUNICATIONS_GITHUB_TOKEN }}
-          FALLBACK_TOKEN: ${{ env.REUSABLE_WORKFLOWS_TOKEN }}
-        run: |
-          set -euo pipefail
-          if [[ ! "$VERSION_AGENT_MARKETPLACE_PUBLISHER" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "::error::Invalid pinned publisher version '$VERSION_AGENT_MARKETPLACE_PUBLISHER'."
-            exit 1
-          fi
-
-          NPMRC_FILE="$RUNNER_TEMP/.npmrc-skyline"
-          trap 'rm -f "$NPMRC_FILE"' EXIT
-
-          install_with_token() {
-            local tok="$1"
-            [[ -z "$tok" ]] && return 1
-            {
-              echo "registry=https://npm.pkg.github.com"
-              echo "@skylinecommunications:registry=https://npm.pkg.github.com"
-              echo "//npm.pkg.github.com/:_authToken=${tok}"
-            } > "$NPMRC_FILE"
-            npm install --global --userconfig "$NPMRC_FILE" --registry "https://npm.pkg.github.com" --ignore-scripts --no-audit --no-fund \
-              "@skylinecommunications/agent-marketplace-publisher@${VERSION_AGENT_MARKETPLACE_PUBLISHER}"
-          }
-
-          if ! install_with_token "${PKG_TOKEN:-}"; then
-            install_with_token "${FALLBACK_TOKEN:-}"
-          fi
-
-      - name: Download external staging artifact
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: marketplace-stage-external
-          path: ${{ runner.temp }}/stage-external
-
-      - name: Apply surgical update & open/update PR on agent-marketplace
-        shell: bash
-        env:
-          GH_TOKEN: ${{ env.REUSABLE_WORKFLOWS_TOKEN }}
-          MODE: ${{ needs.build_and_validate.outputs.mode }}
-          PLUGIN_ID: ${{ needs.build_and_validate.outputs.plugin_id }}
-          VERSION: ${{ needs.build_and_validate.outputs.version }}
-          COMMIT_SHA: ${{ needs.build_and_validate.outputs.commit_sha }}
-          RELEASE_REF: ${{ needs.build_and_validate.outputs.release_ref }}
-          TARGET_BRANCH: ${{ needs.build_and_validate.outputs.target_branch }}
-          PLUGINS_INPUT: ${{ inputs.plugins }}
-          VERSION_OVERRIDE: ${{ inputs.version_override }}
-          DESCRIPTION_NOTES: ${{ inputs.description }}
-          CALLER_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          if [[ -z "${GH_TOKEN:-}" ]]; then
-            echo "::error title=Missing PR token::reusable-workflows-token was not loaded from Key Vault."
-            exit 1
-          fi
-
-          TARGET_REPO="SkylineCommunications/agent-marketplace"
-          gh auth setup-git
-          gh repo clone "$TARGET_REPO" "$GITHUB_WORKSPACE/marketplace" -- --depth=1 --branch "$TARGET_BRANCH"
-
-          cd "$GITHUB_WORKSPACE/marketplace"
-
-          if [[ "$MODE" == "plugin" ]]; then
-            BRANCH="publish/${PLUGIN_ID}"
-            git checkout -B "$BRANCH" "origin/$TARGET_BRANCH"
-
-            skyline-publish update-marketplace \
-              --marketplace-dir "$GITHUB_WORKSPACE/marketplace" \
-              --package-dir "$RUNNER_TEMP/stage-external" \
-              --market external
-
-            # NUL-delimited porcelain output keeps paths with spaces or special characters intact; for
-            # renames/copies the original path follows as a separate record and must be checked as well.
-            STATUS_FILE="$RUNNER_TEMP/plugin-status.z"
-            git status --porcelain=v1 -z --untracked-files=all -- plugins > "$STATUS_FILE"
-            UNEXPECTED_PLUGIN_DIFFS=()
-            while IFS= read -r -d '' entry; do
-              changed_paths=("${entry:3}")
-              if [[ "${entry:0:2}" == *[RC]* ]]; then
-                IFS= read -r -d '' original_path
-                changed_paths+=("$original_path")
-              fi
-              for changed_path in "${changed_paths[@]}"; do
-                if [[ "$changed_path" != "plugins/${PLUGIN_ID}/"* ]]; then
-                  UNEXPECTED_PLUGIN_DIFFS+=("$changed_path")
-                fi
-              done
-            done < "$STATUS_FILE"
-            if (( ${#UNEXPECTED_PLUGIN_DIFFS[@]} > 0 )); then
-              echo "::error::Unexpected modifications outside plugins/${PLUGIN_ID}/: ${UNEXPECTED_PLUGIN_DIFFS[*]}"
-              exit 1
-            fi
-
-            PR_TITLE="Publish plugin \`$PLUGIN_ID\` v${VERSION}"
-            PR_BODY="Surgical public plugin update for \`$PLUGIN_ID\` (\`$RELEASE_REF\`, commit \`$COMMIT_SHA\`) from \`$CALLER_REPO\`."
-          else
-            SLUG="$(printf '%s' "$PLUGINS_INPUT" | tr ',' '-' | tr -cd 'a-zA-Z0-9_-' | cut -c1-48)"
-            BRANCH="publish/skyline-ai-${SLUG:-all}"
-            git checkout -B "$BRANCH" "origin/$TARGET_BRANCH"
-
-            args=(
-              update-marketplace
-              --marketplace-dir "$GITHUB_WORKSPACE/marketplace"
-              --package-dir "$RUNNER_TEMP/stage-external"
-              --market external
-              --plugins "$PLUGINS_INPUT"
-              --allow-internal-product-names
-            )
-            if [[ -n "$VERSION_OVERRIDE" ]]; then
-              args+=(--version-override "$VERSION_OVERRIDE")
-            fi
-
-            skyline-publish "${args[@]}"
-
-            FINAL_VER="$(jq -r '.manifestVersion' provenance.json)"
-            PR_TITLE="Release Skyline-AI plugins ($PLUGINS_INPUT) — catalog v${FINAL_VER}"
+            PR_TITLE="Release ${CALLER_LABEL} plugins ($PLUGINS_INPUT) — catalog v${FINAL_VER}"
             PR_BODY="Automated marketplace release PR from \`$CALLER_REPO@$COMMIT_SHA\` (\`plugins: $PLUGINS_INPUT\`)."
           fi
 
