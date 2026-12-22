@@ -619,6 +619,21 @@ jobs:
         run: |
           find sample -path '*/TestResults/*unitTestResults.trx' | grep -q .
 
+      - name: Assert detailed test output only with debug logging
+        shell: bash
+        env:
+          SOLUTION_PATH: ${{ github.workspace }}/sample/Sample.slnx
+          CONFIGURATION: Release
+          TEST_RUNNER_MODE: vstest
+        run: |
+          RUNNER_DEBUG= bash .github/actions/run-unit-tests/run-unit-tests.sh | tee normal.log
+          if grep -Eq '^\s*Passed TestMethod1' normal.log; then
+            echo "::error::Passed tests must not be listed without debug logging."
+            exit 1
+          fi
+          RUNNER_DEBUG=1 bash .github/actions/run-unit-tests/run-unit-tests.sh | tee debug.log
+          grep -Eq '^\s*Passed TestMethod1' debug.log
+
       - name: Invoke run-unit-tests with invalid mode (must fail)
         id: bad-mode
         continue-on-error: true
