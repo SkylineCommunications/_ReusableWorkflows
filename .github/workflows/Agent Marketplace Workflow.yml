@@ -52,7 +52,7 @@ on:
         default: ''
 
 env:
-  VERSION_AGENT_MARKETPLACE_PUBLISHER: '1.2.0'
+  VERSION_AGENT_MARKETPLACE_PUBLISHER: '1.3.0'
 
 jobs:
   validate_trigger:
@@ -183,6 +183,41 @@ jobs:
           path: source-repo
           persist-credentials: false
 
+      - name: Detect sharedSkills declaration
+        id: shared_skills
+        shell: bash
+        env:
+          MANIFEST_REL: ${{ inputs.manifest_path }}
+        run: |
+          set -euo pipefail
+
+          NEEDS_SHARED="false"
+          SHARED_REPO=""
+          SHARED_SHA=""
+
+          if [[ -z "$MANIFEST_REL" && -f "$GITHUB_WORKSPACE/source-repo/plugin.json" ]]; then
+            HAS_SHARED="$(jq -r 'if (.sharedSkills | type) == "object" then "true" else "false" end' "$GITHUB_WORKSPACE/source-repo/plugin.json")"
+            if [[ "$HAS_SHARED" == "true" ]]; then
+              SHARED_REPO="$(jq -r '.sharedSkills.repository // empty' "$GITHUB_WORKSPACE/source-repo/plugin.json")"
+              SHARED_SHA="$(jq -r '.sharedSkills.commitSha // empty' "$GITHUB_WORKSPACE/source-repo/plugin.json")"
+              if [[ "$SHARED_REPO" != "SkylineCommunications/Skyline-AI" ]]; then
+                echo "::error::Unsupported sharedSkills.repository '$SHARED_REPO'. Only 'SkylineCommunications/Skyline-AI' is allowlisted."
+                exit 1
+              fi
+              if [[ ! "$SHARED_SHA" =~ ^[0-9a-fA-F]{40}$ ]]; then
+                echo "::error::Invalid sharedSkills.commitSha '$SHARED_SHA'. Expected a 40-character hexadecimal commit SHA."
+                exit 1
+              fi
+              NEEDS_SHARED="true"
+            fi
+          fi
+
+          {
+            echo "needs_shared=$NEEDS_SHARED"
+            echo "repository=$SHARED_REPO"
+            echo "commit_sha=$SHARED_SHA"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Azure Login via OIDC
         if: needs.check_oidc.outputs.use-oidc == 'true'
         uses: azure/login@v3
@@ -197,7 +232,7 @@ jobs:
           use-oidc: ${{ needs.check_oidc.outputs.use-oidc }}
           secret-names: |
             skylinecommunications-github-token
-            ${{ steps.gate.outputs.load_publisher_pat == 'true' && 'reusable-workflows-token' || '' }}
+            ${{ (steps.gate.outputs.load_publisher_pat == 'true' || steps.shared_skills.outputs.needs_shared == 'true') && 'reusable-workflows-token' || '' }}
 
       - name: Set up Node.js 24
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -245,11 +280,54 @@ jobs:
 
           skyline-publish --version
 
+      - name: Fetch pinned sharedSkills source
+        if: steps.shared_skills.outputs.needs_shared == 'true'
+        shell: bash
+        env:
+          SHARED_REPO: ${{ steps.shared_skills.outputs.repository }}
+          SHARED_SHA: ${{ steps.shared_skills.outputs.commit_sha }}
+          READ_TOKEN: ${{ env.REUSABLE_WORKFLOWS_TOKEN || env.SKYLINECOMMUNICATIONS_GITHUB_TOKEN || github.token }}
+        run: |
+          set -euo pipefail
+
+          SHARED_DIR="$RUNNER_TEMP/shared-source"
+          rm -rf "$SHARED_DIR"
+          git init "$SHARED_DIR" >/dev/null
+          git -C "$SHARED_DIR" remote add origin "https://github.com/${SHARED_REPO}.git"
+
+          fetch_with_token() {
+            local tok="$1"
+            if [[ -n "$tok" ]]; then
+              local auth_b64
+              auth_b64="$(printf 'x-access-token:%s' "$tok" | base64 -w0)"
+              GIT_CONFIG_COUNT=1 \
+              GIT_CONFIG_KEY_0="http.https://github.com/.extraheader" \
+              GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth_b64}" \
+              git -C "$SHARED_DIR" fetch --depth 1 origin "$SHARED_SHA"
+            else
+              git -C "$SHARED_DIR" fetch --depth 1 origin "$SHARED_SHA"
+            fi
+          }
+
+          if ! fetch_with_token "${READ_TOKEN:-}"; then
+            echo "::error title=Shared skills fetch failed::Could not fetch '${SHARED_REPO}@${SHARED_SHA}'. For fork pull requests, Key Vault OIDC is disabled and private shared skills from Skyline-AI cannot be fetched."
+            exit 1
+          fi
+
+          git -C "$SHARED_DIR" checkout --detach FETCH_HEAD >/dev/null
+          ACTUAL_SHA="$(git -C "$SHARED_DIR" rev-parse HEAD)"
+          if [[ "${ACTUAL_SHA,,}" != "${SHARED_SHA,,}" ]]; then
+            echo "::error::Fetched commit '${ACTUAL_SHA}' does not match pinned sharedSkills.commitSha '${SHARED_SHA}'."
+            exit 1
+          fi
+          echo "Checked out sharedSkills source ${SHARED_REPO}@${ACTUAL_SHA}"
+
       - name: Validate or stage packages
         id: stage
         shell: bash
         env:
-          GH_TOKEN: ${{ env.REUSABLE_WORKFLOWS_TOKEN || github.token }}
+          GH_TOKEN: ${{ steps.gate.outputs.load_publisher_pat == 'true' && env.REUSABLE_WORKFLOWS_TOKEN || github.token }}
+          NEEDS_SHARED: ${{ steps.shared_skills.outputs.needs_shared }}
           EVENT_NAME: ${{ github.event_name }}
           CALLER_REPO: ${{ github.repository }}
           REF_NAME: ${{ github.ref_name }}
@@ -421,6 +499,11 @@ jobs:
               TARGET_EXTERNAL="true"
             fi
 
+            shared_args=()
+            if [[ "$NEEDS_SHARED" == "true" ]]; then
+              shared_args=(--shared-source "$RUNNER_TEMP/shared-source")
+            fi
+
             if [[ "$SHOULD_PUBLISH" != "true" ]]; then
               VAL_MARKET="$MARKETPLACES"
               if [[ "$VAL_MARKET" == "none" ]]; then
@@ -428,11 +511,13 @@ jobs:
               fi
               skyline-publish validate \
                 --plugin-source "$GITHUB_WORKSPACE/source-repo" \
+                "${shared_args[@]}" \
                 --market "$VAL_MARKET"
             else
               if [[ "$TARGET_INTERNAL" == "true" || "$INCLUDE_IN_ALL" == "true" ]]; then
                 skyline-publish package-plugin \
                   --source "$GITHUB_WORKSPACE/source-repo" \
+                  "${shared_args[@]}" \
                   --output "$RUNNER_TEMP/stage-internal" \
                   --market internal \
                   --version "$VERSION" \
@@ -447,6 +532,7 @@ jobs:
               if [[ "$TARGET_EXTERNAL" == "true" ]]; then
                 skyline-publish package-plugin \
                   --source "$GITHUB_WORKSPACE/source-repo" \
+                  "${shared_args[@]}" \
                   --output "$RUNNER_TEMP/stage-external" \
                   --market external \
                   --version "$VERSION" \
