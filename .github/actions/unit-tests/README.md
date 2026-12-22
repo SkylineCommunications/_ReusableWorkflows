@@ -3,7 +3,7 @@
 Convenience wrapper action that:
 
 1. Detects test runner mode (`detect-test-runner`).
-2. Executes tests (`run-unit-tests`).
+2. Executes tests (`run-unit-tests`). Re-running a job with debug logging enabled lists every test result and its output; see [run-unit-tests](../run-unit-tests/README.md).
 
 ## Inputs
 
