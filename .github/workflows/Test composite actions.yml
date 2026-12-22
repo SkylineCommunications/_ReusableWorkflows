@@ -689,8 +689,9 @@ jobs:
           MODE: ${{ steps.detect.outputs.mode }}
         run: |
           test "$MODE" = "mtp"
-          find sample -path '*/TestResults/unitTestResults.trx' | grep -q .
-          find sample -path '*/TestResults/coverage.xml' | grep -q .
+          # The SDK decides whether MTP writes results under the workspace or the test output folder.
+          find . -path '*/TestResults/unitTestResults.trx' | grep -q .
+          find . -path '*/TestResults/coverage.xml' | grep -q .
 
       - name: Assert detailed test output only with debug logging
         shell: bash
@@ -699,13 +700,15 @@ jobs:
           CONFIGURATION: Release
           TEST_RUNNER_MODE: mtp
         run: |
+          # MTP colors its output on GitHub Actions; strip ANSI escapes before matching.
+          strip_ansi() { sed -E 's/\x1B\[[0-9;?]*[A-Za-z]//g'; }
           RUNNER_DEBUG= bash .github/actions/run-unit-tests/run-unit-tests.sh | tee normal.log
-          if grep -Eq '^\s*passed TestMethod1' normal.log; then
+          if strip_ansi < normal.log | grep -q 'passed TestMethod1'; then
             echo "::error::Passed tests must not be listed without debug logging."
             exit 1
           fi
           RUNNER_DEBUG=1 bash .github/actions/run-unit-tests/run-unit-tests.sh | tee debug.log
-          grep -Eq '^\s*passed TestMethod1' debug.log
+          strip_ansi < debug.log | grep -q 'passed TestMethod1'
 
   pin-dotnet-sdk:
     name: pin-dotnet-sdk (${{ matrix.runner }})
