@@ -647,6 +647,66 @@ jobs:
           OUTCOME: ${{ steps.bad-mode.outcome }}
         run: test "$OUTCOME" = "failure"
 
+  unit-tests-mtp:
+    name: run-unit-tests (mtp)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Scaffold a minimal MSTest solution on MTP
+        shell: bash
+        run: |
+          cat > global.json <<'EOF'
+          { "test": { "runner": "Microsoft.Testing.Platform" } }
+          EOF
+          mkdir sample && cd sample
+          dotnet new sln -n Sample
+          dotnet new mstest -n Sample.Tests --framework net10.0
+          dotnet sln add Sample.Tests/Sample.Tests.csproj
+          cat > Directory.Build.props <<'EOF'
+          <Project>
+            <PropertyGroup>
+              <EnableMSTestRunner>true</EnableMSTestRunner>
+              <OutputType>Exe</OutputType>
+            </PropertyGroup>
+          </Project>
+          EOF
+          dotnet build --configuration Release
+
+      - name: Detect test runner
+        id: detect
+        uses: ./.github/actions/detect-test-runner
+
+      - name: Invoke run-unit-tests (detected mode)
+        uses: ./.github/actions/run-unit-tests
+        with:
+          solution-path: ${{ github.workspace }}/sample/Sample.slnx
+          test-runner-mode: ${{ steps.detect.outputs.mode }}
+
+      - name: Assert MTP mode with TRX and coverage produced
+        shell: bash
+        env:
+          MODE: ${{ steps.detect.outputs.mode }}
+        run: |
+          test "$MODE" = "mtp"
+          find sample -path '*/TestResults/unitTestResults.trx' | grep -q .
+          find sample -path '*/TestResults/coverage.xml' | grep -q .
+
+      - name: Assert detailed test output only with debug logging
+        shell: bash
+        env:
+          SOLUTION_PATH: ${{ github.workspace }}/sample/Sample.slnx
+          CONFIGURATION: Release
+          TEST_RUNNER_MODE: mtp
+        run: |
+          RUNNER_DEBUG= bash .github/actions/run-unit-tests/run-unit-tests.sh | tee normal.log
+          if grep -Eq '^\s*passed TestMethod1' normal.log; then
+            echo "::error::Passed tests must not be listed without debug logging."
+            exit 1
+          fi
+          RUNNER_DEBUG=1 bash .github/actions/run-unit-tests/run-unit-tests.sh | tee debug.log
+          grep -Eq '^\s*passed TestMethod1' debug.log
+
   pin-dotnet-sdk:
     name: pin-dotnet-sdk (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
