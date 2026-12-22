@@ -24,27 +24,47 @@ across the fleet and can be evolved in a single place.
 
 ### OKF source sync
 
-The reusable Copilot workflow checks the changed files of a verified PR merged
-into `main`, assesses the `OKF/` bundle, and opens a draft update PR when
-needed. Set `pr-mode` to `per-pr` (default) for one update PR per source PR,
-or `single` to add changes to an existing open update PR. Repeated runs for
+The reusable Copilot workflow checks the changed files of a verified merged
+PR, assesses the configured OKF bundle, and opens a draft update PR when
+needed. `target-branch` defaults to `main` and selects the source PR base,
+the source snapshot branch, and the base for new and existing sync drafts.
+Use a literal branch name such as `develop` or `release/1.2`. Each segment
+must start with a letter, digit, or underscore and contain only ASCII letters,
+digits, underscores, dots, or hyphens. `HEAD`, `..`, segment endings of `.` or
+`.lock`, consecutive hyphens, a trailing hyphen, and names longer than 128
+characters are not supported.
+`okf-root` defaults to `OKF` and selects the tracked bundle directory for both
+detection and publication. Use a literal, case-sensitive repository-relative
+path, such as `docs` or `docs/knowledge`, with no glob or dot segments.
+Neither input requires Central Knowledge System registration.
+
+Set `pr-mode` to `per-pr` (default) for one update PR per source PR,
+or `single` to add changes to an existing draft update PR. Repeated runs for
 the same source PR reuse its open update PR in either mode.
 
-The workflow queues runs per repository, limits published changes to `OKF/**`,
+The workflow queues runs per repository, limits published changes to `<okf-root>/**`,
 and does not force-push or fall back to another PR if an update fails. It
-selects only same-repository `github-actions[bot]` PRs with the generated
-branch prefix and workflow marker; ambiguous or modified identities fail
-closed. Existing update PRs created with other credentials need manual
+selects only same-repository `github-actions[bot]` drafts with the generated
+branch prefix and workflow marker; ambiguous or modified identities and
+drafts with changes outside the selected bundle fail closed.
+Existing update PRs created with other credentials need manual
 resolution before enabling this workflow. The agent reports conflicts or
 insufficient evidence instead of overwriting changes. `preview` defaults to
 `true`; set it to `false` to publish. The publisher blocks protected
-filenames such as `README.md`, except the collection ledger `OKF/README.md`.
+filenames such as `README.md`, except the collection ledger at `<okf-root>/README.md`.
 
-For example, a caller can dispatch from a validated merged-PR trigger:
+For example, a caller with a `docs/` bundle on `develop` can run on merged
+same-repository PRs:
 
 ```yaml
+on:
+  pull_request:
+    types: [closed]
+    branches: [develop]
+
 jobs:
   sync:
+    if: github.event.pull_request.merged && github.event.pull_request.head.repo.full_name == github.repository
     uses: SkylineCommunications/_ReusableWorkflows/.github/workflows/okf-source-sync.lock.yml@main
     permissions:
       actions: read
@@ -54,15 +74,19 @@ jobs:
       pull-requests: write
       copilot-requests: write
     with:
-      source-pr: ${{ fromJSON(needs.find-pr.outputs.number) }}
+      source-pr: ${{ github.event.pull_request.number }}
+      okf-root: docs
+      target-branch: develop
       pr-mode: single
       preview: false
-    needs: find-pr
 ```
 
-The caller supplies `find-pr.outputs.number` after verifying the merged PR
-associated with the `main` push; do not infer it from the merge actor. Grant
-Copilot access to the caller's Actions token. Grant every permission in the
+For the default `main` + `OKF/` setup, set the trigger branch to `main` and
+omit `okf-root` and `target-branch`. To cover fork PRs, use a trusted push
+trigger on the target branch instead. Resolve and
+verify the associated merged PR before supplying `source-pr`; do not infer it
+from the merge actor. Only configure a trusted target branch. Grant Copilot
+access to the caller's Actions token. Grant every permission in the
 example: a caller that grants fewer than the compiled jobs request fails at
 startup. `id-token: write` lets gh-aw request a short-lived OIDC token; it
 grants no repository access. The generated workflow admits
@@ -107,7 +131,9 @@ The called workflow only acts after a successful run, matches the generated
 PR to that exact workflow run, validates the referenced merged source PR and
 author, and requests review idempotently. It never assigns users. Callers must
 grant `pull-requests: write`; the called workflow cannot elevate permissions
-provided by the caller.
+provided by the caller. If using this companion trigger with a nondefault
+`target-branch`, pass the same branch as `with.base-branch`. The sync workflow's
+direct reviewer call already forwards the configured branch.
 
 ## Internal / maintenance workflows
 

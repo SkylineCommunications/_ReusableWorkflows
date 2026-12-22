@@ -8,15 +8,17 @@ const { spawnSync } = require("node:child_process");
 const root = path.resolve(__dirname, "../../..");
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
-function scriptFrom(file, marker) {
+function scriptFrom(file, marker, indent = 12, after = "") {
   const text = fs.readFileSync(path.join(root, file), "utf8").replace(/\r\n/g, "\n");
-  const start = text.indexOf(marker);
+  const offset = text.indexOf(after);
+  assert.notEqual(offset, -1);
+  const start = text.indexOf(marker, offset);
   assert.notEqual(start, -1);
   const lines = text.slice(start + marker.length).split(/\r?\n/);
   const result = [];
   for (const line of lines) {
-    if (line && !line.startsWith("            ")) break;
-    result.push(line.slice(12));
+    if (line && !line.startsWith(" ".repeat(indent))) break;
+    result.push(line.slice(indent));
   }
   return result.join("\n");
 }
@@ -28,6 +30,12 @@ const selectScript = scriptFrom(
 const reviewScript = scriptFrom(
   ".github/workflows/okf-source-sync-review.yml",
   "          script: |\n",
+);
+const publishScript = scriptFrom(
+  ".github/workflows/okf-source-sync.md",
+  "        script: |\n",
+  10,
+  "name: Verify publication scope",
 );
 const owner = "example";
 const repo = "docs";
@@ -42,18 +50,27 @@ test("nested reviewer workflow resolves to an existing literal filename", () => 
   }
 });
 
-test("compiled publishers allow only the collection README exception", () => {
+test("compiled workflow wires validated scope into checkout, detection, review and both publishers", () => {
   const lock = fs.readFileSync(path.join(root, ".github/workflows/okf-source-sync.lock.yml"), "utf8").replace(/\r\n/g, "\n");
+  assert.ok(lock.includes("      okf-root:\n        default: OKF\n"));
+  assert.ok(lock.includes("      target-branch:\n        default: main\n"));
+  const branch = "${{ needs.prepare.outputs.target-branch }}";
+  assert.equal(lock.split(`ref: "refs/heads/${branch}"`).length - 1, 2);
+  assert.ok(lock.includes("okf-root: ${{ needs.prepare.outputs.okf-root }}"));
+  assert.ok(lock.includes(`base-branch: ${branch}`));
+  assert.ok(/name: Verify publication scope[\s\S]+?name: Process Safe Outputs\n\s+id: process_safe_outputs\n\s+uses:/.test(lock));
   for (const name of ["GH_AW_SAFE_OUTPUTS_CONFIG", "GH_AW_SAFE_OUTPUTS_HANDLER_CONFIG"]) {
     const match = lock.match(new RegExp(`^\\s*${name}: (".*")$`, "m"));
     assert.ok(match, `${name} must be present in the compiled workflow`);
     const config = JSON.parse(JSON.parse(match[1]));
     for (const type of ["create_pull_request", "push_to_pull_request_branch"]) {
       assert.equal(config[type].protected_files_policy, "blocked");
-      assert.deepEqual(config[type].protected_files_path_exclude, ["OKF/README.md"]);
+      assert.deepEqual(config[type].protected_files_path_exclude, ["${{needs.prepare.outputs.okf-root}}/README.md"]);
       assert.ok(config[type].protected_files.includes("README.md"));
-      assert.deepEqual(config[type].allowed_files, ["OKF/**"]);
+      assert.deepEqual(config[type].allowed_files, ["${{ needs.prepare.outputs.okf-root }}/**"]);
+      assert.equal(config[type].base_branch, branch);
     }
+    assert.equal(config.push_to_pull_request_branch.target, "${{ needs.prepare.outputs.target }}");
   }
 });
 
@@ -74,6 +91,8 @@ function syncPr(number, source = 10, overrides = {}) {
   return {
     number,
     state: "open",
+    draft: true,
+    changed_files: 1,
     base: { ref: "main" },
     head: { ref: `automation/okf-source-sync-pr-${source}`, sha, repo: { full_name: `${owner}/${repo}` } },
     body: `Source-sync for merged PR #${source}\n<!-- gh-aw-workflow-id: okf-source-sync -->`,
@@ -82,18 +101,19 @@ function syncPr(number, source = 10, overrides = {}) {
   };
 }
 
-async function select({ mode = "per-pr", source = sourcePr(), prs = [], files } = {}) {
+async function select({ mode = "per-pr", source = sourcePr(), prs = [], files, bundle = "OKF", branch = "main" } = {}) {
   const outputs = {};
   const fileList = files ?? [{ filename: "docs/source.md", status: "modified" }];
   const github = {
     rest: { pulls: { get: async () => ({ data: source }), listFiles: {}, list: {} } },
-    paginate: async method => method === github.rest.pulls.listFiles ? fileList : prs,
+    paginate: async (method, params) => method === github.rest.pulls.listFiles
+      ? fileList : prs.filter(pr => pr.base.ref === params.base),
   };
   await new AsyncFunction("github", "context", "core", "process", selectScript)(
     github,
     { repo: { owner, repo } },
     { setOutput: (key, value) => { outputs[key] = value; } },
-    { env: { SOURCE_PR: "10", PR_MODE: mode } },
+    { env: { SOURCE_PR: "10", PR_MODE: mode, OKF_ROOT: bundle, TARGET_BRANCH: branch } },
   );
   return outputs;
 }
@@ -107,6 +127,43 @@ test("per-pr mode selects only the matching source PR and preserves rename paths
   assert.equal(outputs["target-ref"], "automation/okf-source-sync-pr-10");
   assert.equal(outputs["changed-files"], "docs/new.md\ndocs/old.md");
   assert.equal(outputs["merge-sha"], sha);
+  assert.equal(outputs["okf-root"], "OKF");
+  assert.equal(outputs["target-branch"], "main");
+});
+
+test("docs and develop select only a draft on develop and reject a source merged elsewhere", async () => {
+  const scope = {
+    branch: "develop", bundle: "docs",
+    source: sourcePr({ base: { ref: "develop", repo: { full_name: `${owner}/${repo}` } } }),
+  };
+  const mainDraft = syncPr(20);
+  const developDraft = syncPr(21, 10, { base: { ref: "develop" } });
+  const outputs = await select({ ...scope, prs: [mainDraft, developDraft] });
+  assert.equal(outputs.target, 21);
+  assert.equal(outputs["okf-root"], "docs");
+  assert.equal(outputs["target-branch"], "develop");
+  assert.equal((await select({ ...scope, prs: [mainDraft] })).target, "");
+  await assert.rejects(select({ ...scope, source: sourcePr() }), /merged into develop/);
+  await assert.rejects(select({ ...scope, prs: [{ ...developDraft, draft: false }] }), /must still be a draft/);
+});
+
+test("rejects empty or nonliteral root and branch values before using them", async () => {
+  for (const bundle of ["", ".", "..", ".github", "/docs", "docs/", "docs/../OKF", "docs//okf", "docs\\okf", "docs/**", "docs/{other}", "docs\n"]) {
+    await assert.rejects(select({ bundle }), /okf-root must be/);
+  }
+  for (const branch of ["", "HEAD", "develop*", "release/../develop", "release/topic.lock", 'de"velop']) {
+    await assert.rejects(select({ branch }), /target-branch must be/);
+  }
+});
+
+test("prepare accepts branch names unchanged only within the publisher's limits", async () => {
+  for (const branch of ["release/2026--12", "release/2026-", "a".repeat(129)]) {
+    const source = sourcePr({ base: { ref: branch, repo: { full_name: `${owner}/${repo}` } } });
+    await assert.rejects(select({ branch, source }), /at most 128 characters/);
+  }
+  const branch = `Release/${"a".repeat(116)}-1.0`;
+  const source = sourcePr({ base: { ref: branch, repo: { full_name: `${owner}/${repo}` } } });
+  assert.equal((await select({ branch, source }))["target-branch"], branch);
 });
 
 test("single mode reuses an existing managed PR; no match creates a new one", async () => {
@@ -142,7 +199,45 @@ test("merges of generated PRs are skipped", async () => {
   assert.equal((await select({ source })).skip, "true");
 });
 
-async function review({ generated = syncPr(20), source = sourcePr(), requested = [], reviews = [], permission = { permission: "write" }, direct = true, prefix = "automation/okf-source-sync-pr-" } = {}) {
+async function verifyPublication({
+  pr = syncPr(21, 10, { base: { ref: "develop" } }),
+  files = [{ filename: "docs/topic.md", status: "modified" }],
+  env = {},
+} = {}) {
+  const github = {
+    rest: { pulls: { get: async () => ({ data: pr }), listFiles: {} } },
+    paginate: async () => files,
+  };
+  await new AsyncFunction("github", "context", "process", publishScript)(
+    github, { repo: { owner, repo } },
+    { env: {
+      OKF_ROOT: "docs", TARGET_BRANCH: "develop", EXPECTED_ROOT: "docs", EXPECTED_BRANCH: "develop",
+      TARGET: "21", TARGET_REF: pr?.head.ref, ...env,
+    } },
+  );
+}
+
+test("publication requires validated scope for new PRs and existing draft updates", async () => {
+  await verifyPublication({ pr: null, env: { TARGET: "" } });
+  await verifyPublication();
+  await assert.rejects(verifyPublication({ pr: null, env: { TARGET: "", OKF_ROOT: "" } }), /scope is missing/);
+  await assert.rejects(verifyPublication({ env: { TARGET_BRANCH: "main" } }), /scope is missing/);
+  await assert.rejects(verifyPublication({ pr: syncPr(21) }), /changed identity/);
+  await assert.rejects(verifyPublication({ pr: syncPr(21, 10, { base: { ref: "develop" }, draft: false }) }), /changed identity/);
+});
+
+test("managed draft updates reject incomplete file lists and paths outside the selected root", async () => {
+  for (const files of [
+    [],
+    [{ filename: "OKF/topic.md", status: "modified" }],
+    [{ filename: "docs-other/topic.md", status: "added" }],
+    [{ filename: "docs/topic.md", previous_filename: "outside.md", status: "renamed" }],
+  ]) {
+    await assert.rejects(verifyPublication({ files }), /draft PR file scope could not be verified/);
+  }
+});
+
+async function review({ generated = syncPr(20), source = sourcePr(), requested = [], reviews = [], permission = { permission: "write" }, direct = true, prefix = "automation/okf-source-sync-pr-", branch = "main" } = {}) {
   const calls = [];
   const github = {
     rest: {
@@ -160,7 +255,7 @@ async function review({ generated = syncPr(20), source = sourcePr(), requested =
   const replacements = {
     "${{ toJSON(inputs.workflow-id) }}": JSON.stringify("okf-source-sync"),
     "${{ toJSON(inputs.generated-branch-prefix) }}": JSON.stringify(prefix),
-    "${{ toJSON(inputs.base-branch) }}": JSON.stringify("main"),
+    "${{ toJSON(inputs.base-branch) }}": JSON.stringify(branch),
     "${{ toJSON(inputs.source-pr-pattern) }}": JSON.stringify("Source-sync for merged PR #(\\d+)"),
     "${{ inputs.generated-pr-number }}": direct ? "20" : "0",
     "${{ inputs.source-pr-number }}": direct ? "10" : "0",
@@ -192,6 +287,14 @@ test("direct review rejects untrusted PRs; workflow-run matching remains support
   assert.equal((await review({ generated: legacy, direct: false })).length, 1);
 });
 
+test("review companion uses the configured branch for the draft and the source PR", async () => {
+  const generated = syncPr(20, 10, { base: { ref: "develop" } });
+  const source = sourcePr({ base: { ref: "develop" } });
+  assert.equal((await review({ generated, source, branch: "develop" })).length, 1);
+  assert.equal((await review({ generated, branch: "develop" })).length, 0);
+  await assert.rejects(review({ generated, source }), /not a trusted/);
+});
+
 test("review eligibility recognizes triage without accepting read-only collaborators", async () => {
   assert.equal((await review({ permission: { permission: "read", role_name: "triage" } })).length, 1);
   assert.equal((await review({ permission: { permission: "read", role_name: "read" } })).length, 0);
@@ -213,14 +316,14 @@ test("report gate fails closed before agent execution and publication", () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "okf-report-test-"));
   const reportPath = path.join(directory, "report.json");
   const run = () => spawnSync(process.execPath, ["-e", script], {
-    env: { ...process.env, REPORT_PATH: reportPath, GITHUB_REPOSITORY: `${owner}/${repo}`, EXPECTED_COMMIT: sha },
+    env: { ...process.env, REPORT_PATH: reportPath, GITHUB_REPOSITORY: `${owner}/${repo}`, EXPECTED_COMMIT: sha, OKF_ROOT: "docs" },
   }).status;
   const report = {
     schema: "skyline.okf-source-sync/0.1",
     status: "no-change",
     dry_run: true,
     repository: `${owner}/${repo}`,
-    okf_root: "OKF",
+    okf_root: "docs",
     candidate_commit: sha,
     scoped_detection: true,
     concepts_scanned: 0,
@@ -239,6 +342,7 @@ test("report gate fails closed before agent execution and publication", () => {
     for (const invalid of [
       "{",
       JSON.stringify({ ...report, status: "blocked" }),
+      JSON.stringify({ ...report, okf_root: "OKF" }),
       JSON.stringify({ ...report, status: "unknown" }),
       JSON.stringify({ ...report, candidate_commit: "b".repeat(40) }),
       JSON.stringify({ ...report, scoped_detection: false }),
@@ -253,5 +357,5 @@ test("report gate fails closed before agent execution and publication", () => {
   }
   const lock = fs.readFileSync(path.join(root, ".github/workflows/okf-source-sync.lock.yml"), "utf8");
   assert.match(lock, /name: Verify source drift report[\s\S]*?name: Configure Git credentials/);
-  assert.match(lock, /safe_outputs:[\s\S]*?\(needs\.agent\.result == 'success'\)/);
+  assert.ok(/safe_outputs:[\s\S]*?needs\.prepare\.result == 'success' &&\s+needs\.agent\.result == 'success'/.test(lock));
 });
