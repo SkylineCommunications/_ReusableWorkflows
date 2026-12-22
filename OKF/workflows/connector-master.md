@@ -8,7 +8,7 @@ resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/main/
 generated: {by: "process:github-copilot", at: "2026-12-04T14:08:38Z"}
 sources:
   - id: workflow
-    resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/43625e9d5dc054d8cf9655b3075a84e79e17fd11/.github/workflows/Connector%20Master%20Workflow.yml
+    resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/0d4901574feccf33a758b9194d0267bdfeab0ec1/.github/workflows/Connector%20Master%20Workflow.yml
   - id: gate-interface
     resource: https://github.com/SkylineCommunications/_ReusableWorkflows/blob/52d9e25b01f572c3cb627858d15024050d535852/.github/actions/quality-gate-summary/action.yml
 ---
@@ -17,7 +17,7 @@ sources:
 
 Call this workflow for an SDK-style connector. It owns validation, package creation and Catalog registration directly; it neither calls [Master](master.md) nor dispatches to an SDK/legacy sub-workflow.
 
-The Windows quality job builds, runs unit tests and optional SonarCloud analysis, validates the protocol and compares it with its previous revision. An approved revision-specific compare exception waives compare-dependent checks, not missing validation results or critical issues. On an initial version the major/minor checks still apply. The package job can run alongside validation; **tag registration waits for both**. See [build to release](../build-to-release.md#connector-releases) for the artifact handoff.
+The Windows quality job builds, runs unit tests and optional SonarCloud analysis, validates the protocol and compares it with its previous revision. With GitHub's debug logging enabled for a re-run, the unit-test step also lists every test result and its output. An approved revision-specific compare exception waives compare-dependent checks, not missing validation results or critical issues. On an initial version the major/minor checks still apply. The package job can run alongside validation; **tag registration waits for both**. See [build to release](../build-to-release.md#connector-releases) for the artifact handoff.
 
 ## Caller contract
 
