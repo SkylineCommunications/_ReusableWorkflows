@@ -68,8 +68,8 @@ test("compiled workflow wires validated scope into checkout, detection, review a
       assert.deepEqual(config[type].protected_files_path_exclude, ["${{needs.prepare.outputs.okf-root}}/README.md"]);
       assert.ok(config[type].protected_files.includes("README.md"));
       assert.deepEqual(config[type].allowed_files, ["${{ needs.prepare.outputs.okf-root }}/**"]);
+      assert.equal(config[type].base_branch, branch);
     }
-    assert.equal(config.create_pull_request.base_branch, branch);
     assert.equal(config.push_to_pull_request_branch.target, "${{ needs.prepare.outputs.target }}");
   }
 });
@@ -154,6 +154,16 @@ test("rejects empty or nonliteral root and branch values before using them", asy
   for (const branch of ["", "HEAD", "develop*", "release/../develop", "release/topic.lock", 'de"velop']) {
     await assert.rejects(select({ branch }), /target-branch must be/);
   }
+});
+
+test("prepare accepts branch names unchanged only within the publisher's limits", async () => {
+  for (const branch of ["release/2026--12", "release/2026-", "a".repeat(129)]) {
+    const source = sourcePr({ base: { ref: branch, repo: { full_name: `${owner}/${repo}` } } });
+    await assert.rejects(select({ branch, source }), /at most 128 characters/);
+  }
+  const branch = `Release/${"a".repeat(116)}-1.0`;
+  const source = sourcePr({ base: { ref: branch, repo: { full_name: `${owner}/${repo}` } } });
+  assert.equal((await select({ branch, source }))["target-branch"], branch);
 });
 
 test("single mode reuses an existing managed PR; no match creates a new one", async () => {

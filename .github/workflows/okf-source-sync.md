@@ -147,6 +147,10 @@ jobs:
                 branch.split("/").some(part => part.endsWith(".lock"))) {
               throw new Error("target-branch must be a literal Git branch name.");
             }
+            // gh-aw rejects a configured base if its branch normalizer would change it.
+            if (branch.length > 128 || branch.includes("--") || branch.endsWith("-")) {
+              throw new Error("target-branch must be at most 128 characters and cannot contain consecutive hyphens or end in a hyphen.");
+            }
             const source = (await github.rest.pulls.get({
               owner, repo, pull_number: sourceNumber,
             })).data;
@@ -285,6 +289,7 @@ safe-outputs:
     target: ${{ needs.prepare.outputs.target }}
     max: 1
     staged: ${{ inputs.preview || needs.prepare.outputs.target == '' }}
+    base-branch: ${{ needs.prepare.outputs.target-branch }}
     allowed-files: ['${{ needs.prepare.outputs.okf-root }}/**']
     protected-files:
       policy: blocked

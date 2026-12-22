@@ -28,6 +28,11 @@ The reusable Copilot workflow checks the changed files of a verified merged
 PR, assesses the configured OKF bundle, and opens a draft update PR when
 needed. `target-branch` defaults to `main` and selects the source PR base,
 the source snapshot branch, and the base for new and existing sync drafts.
+Use a literal branch name such as `develop` or `release/1.2`. Each segment
+must start with a letter, digit, or underscore and contain only ASCII letters,
+digits, underscores, dots, or hyphens. `HEAD`, `..`, segment endings of `.` or
+`.lock`, consecutive hyphens, a trailing hyphen, and names longer than 128
+characters are not supported.
 `okf-root` defaults to `OKF` and selects the tracked bundle directory for both
 detection and publication. Use a literal, case-sensitive repository-relative
 path, such as `docs` or `docs/knowledge`, with no glob or dot segments.
