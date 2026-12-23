@@ -310,9 +310,9 @@ the job, or pushing a prerelease tag, must not create another release.
 
 `Agent Marketplace Workflow.yml` has no downstream receiver or
 `DOWNSTREAM_MAP` entry, so `Downstream Gate.yml` reports changes to it as not
-applicable. Its publication jobs write to fixed production repositories
-(`agent-marketplace-internal`, `agent-marketplace`, and `Skyline-AI`) that
-can't be redirected to a test target. Pilot changes manually from a test
+applicable. Its publication jobs write to Skyline-managed marketplace
+repositories (defaulting to `agent-marketplace-internal` / `agent-marketplace`
+and syncing `Skyline-AI` in plugin mode). Pilot changes manually from a test
 plugin repository in the `SkylineCommunications` organization:
 
 1. Comment `/prepare-test` on the PR (`/prepare-test <head-sha>` for a fork
@@ -323,10 +323,14 @@ plugin repository in the `SkylineCommunications` organization:
    the `marketplace-stage-*` artifacts.
 4. Dispatch with `confirm: publish` from a tag or another branch. The run must
    fail in **Resolve publication trust**, before any secrets are loaded.
-5. Only when the publication jobs changed: coordinate with the marketplace
-   owners, dispatch with `confirm: publish` from the default branch, and check
-   the `publish/<plugin>` and `skyline-all/<plugin>` PRs. Close those PRs and
-   delete their branches afterwards.
+5. Target a **public** non-canonical repository (e.g., via `marketplaces`) and
+   confirm the run fails with **Public marketplace rejected** before staging
+   or opening any PR.
+6. Only when the publication jobs changed: coordinate with the marketplace
+   owners (or use a private test marketplace carrying the `agent-marketplace`
+   topic or a manifest file), dispatch with `confirm: publish` from the
+   default branch, and check the `publish/<plugin>` and `skyline-all/<plugin>`
+   PRs. Close those PRs and delete their branches afterwards.
 
 ## Manual test-all on main (no PR)
 

@@ -304,10 +304,10 @@ existing tag-triggered CI caller instead, with `needs: <CI job>` and
 
 ### Agent marketplace publishing
 
-`Agent Marketplace Workflow.yml` validates a Skyline AI plugin repository on
-pull requests and pushes, and opens marketplace PRs when a release is
-published. Skyline-managed repositories get OIDC and Key Vault access
-automatically, so callers don't pass secrets:
+`Agent Marketplace Workflow.yml` validates a Skyline AI plugin repository or
+multi-plugin marketplace repository on pull requests and pushes, and opens
+marketplace PRs when a release is published. Skyline-managed repositories get
+OIDC and Key Vault access automatically, so callers don't pass secrets:
 
 ```yaml
 name: Agent marketplace
@@ -327,9 +327,18 @@ jobs:
       packages: read
     uses: SkylineCommunications/_ReusableWorkflows/.github/workflows/Agent Marketplace Workflow.yml@main
     with:
-      marketplaces: internal
+      # Aliases ("internal", "external", "both", "none") and/or "owner/repo[@branch]" entries.
+      marketplaces: internal, SkylineCommunications/my-team-marketplace
 ```
 
+- Only `SkylineCommunications/agent-marketplace` (alias `external`) may be
+  public. All other target marketplaces must be `private` or `internal`, belong
+  to a Skyline-managed organization (`SkylineCommunications` or
+  `SkylineCommunicationsCore`), and carry either the `agent-marketplace`
+  repository topic or a marketplace manifest (`.claude-plugin/marketplace.json`,
+  `.cursor-plugin/marketplace.json`, or `provenance.json`) on the target branch.
+- Multi-plugin mode (`manifest_path`) works from any Skyline-managed repository
+  whose manifest defines `target.repository` and `target.defaultBranch`.
 - Only `published` release events open PRs; other release actions only
   validate. Filter on `types: [published]` to avoid those extra runs.
 - A `workflow_dispatch` with `confirm: publish` and `dry_run: false` must run
@@ -338,9 +347,9 @@ jobs:
 - Fork pull requests have no Key Vault access and install the publisher with
   `github.token`. The `agent-marketplace-publisher` package must grant the
   caller repository read access under **Manage Actions access**.
-- Publication jobs for the same destination branch run one at a time instead
-  of racing. The last job to run wins, so check the marketplace PR when
-  releases overlap or an older release is re-run.
+- Publication jobs for the same destination repository, branch, and plugin run
+  one at a time instead of racing. The last job to run wins, so check the
+  marketplace PR when releases overlap or an older release is re-run.
 
 ### Example: with OIDC override and catalog identifier mappings
 
