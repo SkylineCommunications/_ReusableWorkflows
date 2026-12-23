@@ -11,6 +11,16 @@ fi
 
 SOLUTION_DIR=$(dirname "$SOLUTION_PATH")
 
+# "Re-run jobs > Enable debug logging" sets RUNNER_DEBUG=1: list every test
+# result and its captured output instead of only failures.
+MTP_OUTPUT_ARGS=()
+VSTEST_LOGGER_ARGS=()
+if [[ "${RUNNER_DEBUG:-}" == "1" ]]; then
+  echo "Debug logging is enabled: using detailed test output."
+  MTP_OUTPUT_ARGS=(--output Detailed)
+  VSTEST_LOGGER_ARGS=(--logger "console;verbosity=detailed")
+fi
+
 while IFS= read -r project; do
   [[ "$project" != *"tests"* || "$project" == *"integrationtests"* || "$project" == *"integration.tests"* ]] && continue
 
@@ -31,13 +41,15 @@ while IFS= read -r project; do
       --coverage \
       --coverage-output-format xml \
       --coverage-output coverage.xml \
-      --ignore-exit-code 8
+      --ignore-exit-code 8 \
+      "${MTP_OUTPUT_ARGS[@]}"
   else
     dotnet test "$project" \
       --no-build \
       --configuration "$CONFIGURATION" \
       --filter "TestCategory!=IntegrationTest&TestCategory!=IntegrationTests" \
       --logger "trx;logfilename=unitTestResults.trx" \
+      "${VSTEST_LOGGER_ARGS[@]}" \
       --collect "XPlat Code Coverage" \
       -- DataCollectionRunSettings.DataCollectors.DataCollector.Configuration.Format=cobertura,opencover
   fi

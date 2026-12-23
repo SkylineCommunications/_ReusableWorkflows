@@ -323,7 +323,11 @@ jobs:
       # when not using MSTest you'll need to install coverlet.collector nuget in your test solutions
         id: unit-tests
         shell: pwsh
-        run: dotnet test "${{ steps.findSlnFile.outputs.solutionFilePath }}" --filter TestCategory!=IntegrationTest --logger "trx;logfilename=unitTestResults.trx" --collect "XPlat Code Coverage" -- DataCollectionRunSettings.DataCollectors.DataCollector.Configuration.Format=cobertura,opencover
+        run: |
+          # "Re-run jobs > Enable debug logging" sets RUNNER_DEBUG=1: list every test result and its output.
+          $consoleLogger = @()
+          if ($env:RUNNER_DEBUG -eq '1') { $consoleLogger = @('--logger', 'console;verbosity=detailed') }
+          dotnet test "${{ steps.findSlnFile.outputs.solutionFilePath }}" --filter TestCategory!=IntegrationTest --logger "trx;logfilename=unitTestResults.trx" @consoleLogger --collect "XPlat Code Coverage" -- DataCollectionRunSettings.DataCollectors.DataCollector.Configuration.Format=cobertura,opencover
         continue-on-error: true
 
       - name: Stop Analysis
