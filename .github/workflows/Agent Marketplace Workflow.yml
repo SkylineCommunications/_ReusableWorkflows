@@ -52,7 +52,7 @@ on:
         default: ''
 
 env:
-  VERSION_AGENT_MARKETPLACE_PUBLISHER: '1.2.0'
+  VERSION_AGENT_MARKETPLACE_PUBLISHER: '1.4.0'
 
 jobs:
   validate_trigger:
